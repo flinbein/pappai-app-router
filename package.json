@@ -1,0 +1,12 @@
+{
+  "name": "@flinbein/pappai-app-router",
+  "version": "0.1.0",
+  "description": "A pappai APP that leads events into sessions of agents",
+  "repository": {"type": "git", "url": "git+https://github.com/flinbein/pappai-app-router.git"},
+  "type": "module",
+  "engines": {"node": ">=24.2.0"},
+  "files": ["bin/", "src/"],
+  "publishConfig": {"access": "public"},
+  "dependencies": {"@flinbein/pappai-agent-kit": "^0.1.3"},
+  "scripts": {"test": "node --test --test-timeout=20000 \"test/*.test.mjs\""}
+}

@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { error, flush, workerWorld } from './fake-agent.mjs';
+
+test('the first event makes a session with the lease of the entry and starts a turn', async t => {
+  const w = workerWorld(t, {defaults: {model: 'm', instructions: 'Common.', cwd: '/w'}, chat: {instructions: 'Chat.', effort: 'low'}});
+  w.put(1);
+  await w.tick(199);
+  assert.deepEqual(w.agent.calls, []);
+  await w.tick(1);
+  const [create, send] = w.agent.calls;
+  assert.deepEqual([create.app, create.method, create.input.lease, create.input.title], ['codex', 'create', 'LEASE', 'k']);
+  const {instructions, ...settings} = create.input.settings;
+  assert.deepEqual(settings, {model: 'm', effort: 'low', cwd: '/w'});
+  assert.match(instructions, /router\.subscriptions\.add[\s\S]*Common\.\n\nChat\.$/);
+  assert.deepEqual(send.input, {session: 'S1', turn: 'new', input: '{"events":[{"from":"BOT","event":"msg","data":{"n":1},"rules":["a"]}],"reasons":{"a":"r"}}'});
+  assert.deepEqual([w.store.key('k').turn, w.changes], ['T2', [['bound', 'S1']]]);
+});
+
+test('events of one moment are one message, up to ten of one source and one batch', async t => {
+  const w = workerWorld(t);
+  for (let n = 1; n <= 11; n++) w.put(n);
+  await w.tick();
+  assert.deepEqual(w.sent(), [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]);
+  w.agent.end('S1');
+  w.put(12, {source: 'CRON'});
+  w.put(13, {source: 'CRON', batch: 'x'});
+  await w.tick();
+  assert.deepEqual(w.sent().slice(1), [[11]]);
+  w.agent.end('S1'); await w.tick();
+  w.agent.end('S1'); await w.tick();
+  assert.deepEqual(w.sent().slice(2), [[12], [13]]);
+  w.agent.end('S1'); await w.tick();
+  assert.deepEqual([w.store.count('k'), w.store.find('k', null), w.session()], [0, null, 'S1']);
+});
+
+test('a record for the running turn joins it, the others wait for its end', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick();
+  w.put(2); w.put(3, {steer: true}); await w.tick();
+  assert.deepEqual(w.sent(), [[1], [3]]);
+  assert.equal(w.agent.calls.at(-1).input.turn, 'T2');
+  w.agent.end('S1'); await w.tick();
+  assert.deepEqual(w.sent(), [[1], [3], [2]]);
+});
+
+test('a turn that ends before the record arrives: `absent` decides', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick();
+  w.agent.fail('send', () => { w.agent.end('S1'); throw error('agent.turn_ended'); });
+  w.put(2, {steer: true}); w.put(3, {steer: true, absent: 'ignore'});
+  await w.tick(); await w.tick();
+  assert.deepEqual(w.sent().at(-1), [2]);
+  w.agent.end('S1'); await w.tick();
+  assert.equal(w.store.find('k', null), null, 'the third is gone');
+});
+
+test('the end of a turn may come before the answer to send', async t => {
+  const w = workerWorld(t);
+  w.agent.fail('send', () => { const s = w.agent.sessions.get('S1'); s.turn = 'QUICK'; w.agent.onEvent({session: 'S1', turn: 'QUICK', state: 'working'}); w.agent.end('S1'); return {turn: 'QUICK', started: true}; });
+  w.put(1); await w.tick();
+  assert.deepEqual([w.store.key('k').turn, w.store.find('k', null)], [null, null]);
+});
+
+test('a turn of somebody else is waited for, a full account is asked again', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick(); w.agent.end('S1'); await w.tick();
+  w.agent.sessions.get('S1').turn = 'MINE';
+  w.put(2); await w.tick();
+  await w.tick(30_000);
+  assert.deepEqual([w.store.key('k').turn, w.sent()], ['MINE', [[1], [2]]], 'refused once, not sent again');
+  w.agent.end('S1'); await w.tick();
+  assert.equal(w.sent().length, 3);
+  w.agent.end('S1');
+  w.agent.fail('send', error('agent.busy'), 3);
+  w.put(3); await w.tick();
+  for (const ms of [1000, 2000, 5000]) await w.tick(ms);
+  assert.deepEqual([w.sent().slice(3).length, w.store.key('k').turn !== null], [4, true]);
+  assert.ok(!w.agent.inputs().at(-1).includes('repeated'), 'a refusal is no repetition');
+});
+
+test('while the account or the APP is away the queue stays; news of the agent ends the pause', async t => {
+  const w = workerWorld(t);
+  w.agent.fail('create', error('account_unavailable', {state: 'signed_out'}));
+  w.agent.fail('create', error('pappai.app_stopped'));
+  w.put(1); await w.tick();
+  assert.equal(w.worker.problem.code, 'account_unavailable');
+  await w.tick(1000);
+  assert.deepEqual([w.worker.problem.code, w.sent()], ['pappai.app_stopped', []]);
+  w.worker.retry(); await w.tick(0);
+  assert.deepEqual([w.sent(), w.worker.problem], [[[1]], null]);
+});
+
+test('a session or a lease that is gone is replaced, and the event is not lost', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick(); w.agent.end('S1'); await w.tick();
+  w.agent.sessions.clear();
+  w.put(2); await w.tick(); await w.tick(1000);
+  assert.deepEqual([w.sent(), w.session() !== 'S1', w.changes.map(c => c[0])], [[[1], [2], [2]], true, ['bound', 'rebound']]);
+  w.agent.end(w.session()); await w.tick();
+  w.agent.fail('send', error('lease_revoked'));
+  w.put(3); await w.tick(); await w.tick(1000);
+  assert.deepEqual([w.agent.renewed, w.sent().at(-1), w.agent.named('create').length], [1, [3], 3]);
+});
+
+test('a session that somebody deleted is forgotten with its turn', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick();
+  w.put(2);
+  w.agent.sessions.clear();
+  w.worker.gone('S1'); await w.tick();
+  assert.deepEqual([w.sent(), w.changes.map(c => c[0])], [[[1], [2]], ['bound', 'unbound', 'rebound']]);
+});
+
+test('an input that is too large is halved, a single one is dropped', async t => {
+  const w = workerWorld(t);
+  const large = i => { if (JSON.parse(i.input).events.some(e => e.data.n === 3)) throw error('agent.input_too_large'); };
+  w.agent.fail('send', large, 20);
+  for (const n of [1, 2, 3, 4]) w.put(n);
+  await w.tick();
+  assert.deepEqual(w.sent(), [[1, 2, 3, 4], [1, 2]]);
+  w.agent.end('S1'); await w.tick();
+  assert.deepEqual([w.sent().slice(2), w.store.key('k').dropped], [[[3, 4], [3], [4]], 1]);
+});
+
+test('text by hand goes as it is, on its own', async t => {
+  const w = workerWorld(t);
+  w.put(1);
+  w.store.enqueue({key: 'k', track: null, batch: null, source: 'chat', absent: 'enqueue', body: {text: 'Hello'}});
+  await w.tick(); w.agent.end('S1'); await w.tick();
+  assert.deepEqual(w.sent(), [[1], 'Hello']);
+});
+
+test('after a restart nothing is lost and a doubtful message is marked', async t => {
+  const w = workerWorld(t);
+  w.agent.fail('send', () => new Promise(() => {}));
+  w.put(1); await w.tick();
+  w.put(2);
+  w.restart(); await w.tick();
+  assert.deepEqual(w.agent.inputs().slice(1).map(i => [JSON.parse(i).repeated, JSON.parse(i).events.map(e => e.data.n)]), [[true, [1, 2]]]);
+  w.agent.end('S1'); await w.tick();
+  w.agent.fail('send', error('pappai.timeout'));
+  w.put(3); await w.tick(); await w.tick(1000);
+  assert.equal(JSON.parse(w.agent.inputs().at(-1)).repeated, true, 'no answer is doubtful too');
+});
+
+test('the end of a turn that nobody told about is found out', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick();
+  w.put(2);
+  w.agent.onEvent = () => {};
+  w.agent.end('S1');
+  await w.tick(59_000);
+  assert.equal(w.sent().length, 1);
+  await w.tick(1000); await w.tick();
+  assert.deepEqual(w.sent(), [[1], [2]]);
+  const turn = w.store.key('k').turn;
+  w.agent.end('S1');
+  assert.equal(w.store.key('k').turn, turn);
+  w.restart(); await w.tick(0);
+  assert.equal(w.store.key('k').turn, null, 'a start looks at once');
+});
+
+test('nothing of an event gets into the log', async t => {
+  const w = workerWorld(t);
+  w.agent.fail('send', Object.assign(error('agent.provider_error'), {message: 'SECRET'}));
+  w.put('SECRET', {reason: 'SECRET'}); await w.tick(); await flush();
+  assert.ok(w.logs.length && !w.logs.join().includes('SECRET'));
+});

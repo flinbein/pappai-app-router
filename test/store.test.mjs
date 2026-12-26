@@ -23,7 +23,7 @@ test('keys, records, subscriptions and leases survive a restart', t => {
   a.setLease('codex', {node: 'PROFILE', lease: 'L'});
   a.close();
   const b = make();
-  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, dropped: 0});
+  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, nextApp: null, dropped: 0});
   assert.deepEqual(b.pending('k', 10).map(r => r.body), [{n: 1}]);
   assert.deepEqual(b.subscriptions('k'), [{id, key: 'k', node: 'CRON', events: 'daily', reason: 'r', track: {absent: 'enqueue'}}]);
   assert.deepEqual(b.leases(), {codex: {node: 'PROFILE', lease: 'L', spec: {}, off: false}});

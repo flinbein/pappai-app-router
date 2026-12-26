@@ -7,12 +7,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 const QUEUE_MAX = 1000;
-const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'usedAt'];
+const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt'];
 const parse = v => v === null ? null : JSON.parse(v);
 const json = v => v === undefined || v === null ? null : JSON.stringify(v);
 
-/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, dropped: number}} Key
- *  next: a session that is about to take the place of `session` */
+/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, nextApp: string | null, dropped: number}} Key
+ *  next: a session of nextApp that is about to take the place of `session`; createdAt stays when the session goes */
 /** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, steer: boolean, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
  *  sending: no answer yet; sent: a part of the running turn; steer: only for the running turn, otherwise `absent` says what happens */
 
@@ -22,21 +22,28 @@ export class Store {
     mkdirSync(dirname(file), {recursive: true, mode: 0o700});
     this.#db = new DatabaseSync(file);
     this.#db.exec(`PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, steer INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
-      CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session);
+      CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session); CREATE INDEX IF NOT EXISTS keys_by_next ON keys(next);
       CREATE INDEX IF NOT EXISTS keys_by_use ON keys(usedAt, key); CREATE INDEX IF NOT EXISTS subscriptions_by_key ON subscriptions(key);`);
   }
   #sql(text) { let s = this.#cache.get(text); if (!s) this.#cache.set(text, s = this.#db.prepare(text)); return s; }
+
+  /** All of the changes or none. */
+  tx(run) {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try { const r = run(); this.#db.exec('COMMIT'); return r; } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
+  }
 
   // ---- Keys
 
   #key(r) { if (!r) return null; const {usedAt: _, ...row} = r; return {...row, chat: JSON.parse(row.chat)}; }
   /** @returns {Key | null} */
   key(key) { return this.#key(this.#sql('SELECT * FROM keys WHERE key = ?').get(key)); }
-  keyOf(session) { return this.#key(this.#sql('SELECT * FROM keys WHERE session = ?').get(session)); }
+  /** The key whose present or next session this is. */
+  keyOf(session) { return this.#key(this.#sql('SELECT * FROM keys WHERE session = ? OR next = ?').get(session, session)); }
   byApp(app) { return this.#sql('SELECT * FROM keys WHERE app = ? ORDER BY key').all(app).map(r => this.#key(r)); }
   /** Changes a key, or makes it; `app` is needed for a new one. */
   bind(key, patch) {
@@ -45,7 +52,13 @@ export class Store {
     if (values.length) this.#sql(`UPDATE keys SET ${values.map(([k]) => `${k} = ?`)} WHERE key = ?`).run(...values.map(([, v]) => v), key);
   }
   /** The sessions of an APP are gone; its keys, their queues and subscriptions stay. */
-  forgetSessions(app) { this.#sql('UPDATE keys SET session = NULL, turn = NULL, next = NULL, createdAt = NULL WHERE app = ?').run(app); }
+  forgetSessions(app) {
+    this.tx(() => {
+      this.#sql("DELETE FROM records WHERE state = 'sent' AND key IN (SELECT key FROM keys WHERE app = ?)").run(app);
+      this.#sql('UPDATE keys SET session = NULL, turn = NULL WHERE app = ?').run(app);
+      this.#sql('UPDATE keys SET next = NULL, nextApp = NULL WHERE nextApp = ?').run(app);
+    });
+  }
   unbind(key) { for (const table of ['keys', 'records', 'subscriptions']) this.#sql(`DELETE FROM ${table} WHERE key = ?`).run(key); }
   drop(key, n = 1) { this.#sql('UPDATE keys SET dropped = dropped + ? WHERE key = ?').run(n, key); }
   /** One page of keys, the last used first. */
@@ -70,6 +83,13 @@ export class Store {
   }
   count(key) { return this.#sql("SELECT count(*) AS n FROM records WHERE key = ? AND state != 'sent'").get(key).n; }
   pending(key, limit) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'pending' ORDER BY id LIMIT ?").all(key, limit).map(r => this.#record(r)); }
+  /** Those that are meant for the running turn. */
+  steering(key, limit) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'pending' AND steer = 1 ORDER BY id LIMIT ?").all(key, limit).map(r => this.#record(r)); }
+  /** There is no turn to join any more: every record does what its rule says about an absent original. */
+  settle(key) {
+    this.#sql("DELETE FROM records WHERE key = ? AND state = 'pending' AND steer = 1 AND absent = 'ignore'").run(key);
+    this.#sql("UPDATE records SET steer = 0 WHERE key = ? AND state = 'pending' AND steer = 1").run(key);
+  }
   sending(key) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'sending' ORDER BY id").all(key).map(r => this.#record(r)); }
   /**
    * The last record with this track key, one that still waits before one in a turn. Without a track key: the last record
@@ -81,8 +101,8 @@ export class Store {
   replace(id, body) { this.#sql('UPDATE records SET body = ? WHERE id = ?').run(JSON.stringify(body), id); }
   remove(id) { this.#sql('DELETE FROM records WHERE id = ?').run(id); }
   mark(ids, {state, turn = null}) { for (const id of ids) this.#sql('UPDATE records SET state = ?, turn = ? WHERE id = ?').run(state, turn, id); }
-  /** The turn has ended, and with it the records that it had taken. */
-  done(key, turn) { this.#sql("DELETE FROM records WHERE key = ? AND state = 'sent' AND turn = ?").run(key, turn); }
+  /** The turn has ended, and with it the records that it had taken; without a turn: of every turn. */
+  done(key, turn = null) { this.#sql("DELETE FROM records WHERE key = ? AND state = 'sent' AND (? IS NULL OR turn = ?)").run(key, turn, turn); }
   /** The keys that have something to do after a start. */
   waiting() { return this.#sql('SELECT key FROM records UNION SELECT key FROM keys WHERE turn IS NOT NULL OR next IS NOT NULL').all().map(r => r.key); }
 

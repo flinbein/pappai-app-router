@@ -36,6 +36,7 @@ async function setup(t, config = CONFIG, before = () => {}) {
   agent.onEvent = d => { for (const app of ['codex', 'claude']) event('agent.session.turn', 'PROFILE', d, [`app:${app}`]); };
   t.after(() => { router.stop(); store.close(); rmSync(dir, {recursive: true, force: true}); });
   before({store, state, event, agent, runtime});
+  await router.listen();
   await router.start();
   const call = (method, input = {}, ctx = {}) => Promise.resolve().then(() => router.methods[method](input, {call: {from: 'OWNER', ...ctx}}));
   const message = async chat => { event('msg.new', 'BOT', {chat}, ['rule:new']); await new Promise(r => setTimeout(r, 230)); await flush(); };

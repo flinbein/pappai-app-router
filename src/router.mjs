@@ -207,14 +207,14 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       }
       void intake.handle(event);
     },
+    /** From here on events come. */
+    listen: () => exclusive(() => subscribe().catch(e => {
+      log(`the router receives no events: ${e.code ?? e.name}`);
+      deaf = [{field: '/rules', code: String(e.code ?? 'error').replace(/^pappai\./, ''), hint: `The router receives no events: ${e.message}`}];
+    })),
+    /** Goes on with what an earlier process left. */
     async start() {
-      await exclusive(async () => {
-        await subscribe().catch(e => {
-          log(`the router receives no events: ${e.code ?? e.name}`);
-          deaf = [{field: '/rules', code: String(e.code ?? 'error').replace(/^pappai\./, ''), hint: `The router receives no events: ${e.message}`}];
-        });
-        leaseWarnings = await leases.apply(settings().apps);
-      });
+      await exclusive(async () => { leaseWarnings = await leases.apply(settings().apps); });
       for (const key of store.waiting()) worker(key).start();
     },
     stop() { stopped = true; for (const w of workers.values()) w.close(); },

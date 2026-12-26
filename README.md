@@ -1,0 +1,132 @@
+# pappai-app-router
+
+A [pappai](https://github.com/flinbein/pappai) APP that leads events of other APPs into sessions of agents: a Telegram chat, an issue or a schedule each gets a session of its own that goes on for as long as you like. It works with every agent APP that follows the contract of [pappai-agent-kit](https://github.com/flinbein/pappai-agent-kit), such as [pappai-app-codex](https://github.com/flinbein/pappai-app-codex).
+
+**Whoever can cause an event that a rule lets through drives an agent with the rights of its lease.** Name the chats or senders in the rule, and lend the agent only what these people may use.
+
+## Install
+
+The package needs Node 24.2 or later inside pappai. Install it once in a folder of the workspace, for example `/workspace/pkgs`:
+
+```sh
+npm install --prefix /workspace/pkgs @flinbein/pappai-app-router
+```
+
+Create an APP that can read this folder, with a private folder as `HOME` that no other node opens: the configuration and the waiting events are kept there, in `.pappai-router/NODE_ID`. For example, with the file keys `code` (`/pkgs`, `R`) and `home` (a folder of its own, `RW`):
+
+```json
+{"vars": {"HOME": [{"$key": "home"}]}}
+```
+
+Then configure and start it:
+
+```sh
+pappai setup APP -- node /workspace/pkgs/node_modules/@flinbein/pappai-app-router/bin/setup.mjs
+pappai call APP '$.lifecycle.start'
+```
+
+To update, install the new version, run `setup.mjs` again and restart the APP. A clone of the APP starts empty.
+
+## Permissions
+
+| Rule | For |
+| --- | --- |
+| `{"node": "AGENT_APP", "lease": true, "methods": "agent.**", "events": "agent.**"}` | each agent APP |
+| `{"node": "BOT_APP", "events": "telegram.message.*"}` | the events of the rules |
+| `{"node": "BOT_APP", "methods": "telegram.message.send"}` | what the agents do: a lease never gives more than the router has |
+
+The router also needs the folders that it lends, opened or as file keys of its own. `router.status` and the answer of `router.config.set` name the missing permissions.
+
+## Example: Telegram
+
+```sh
+pappai call ROUTER_APP router.config.set @router.json
+```
+
+```json
+{"config": {
+  "apps": {
+    "codex": {
+      "node": "AGENT_APP",
+      "lease": {
+        "rpc": [{"node": "BOT_APP", "methods": {"telegram.message.send": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}}}}],
+        "files": {"open": [{"origin": "..", "key": "project", "action": "open"}]},
+        "exec": true
+      }
+    }
+  },
+  "defaults": {"app": "codex", "cwd": "/workspace/project"},
+  "rules": [
+    {
+      "id": "message", "node": "BOT_APP",
+      "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}, "required": ["outgoing"]}}, "required": ["chatId"]}},
+      "key": "tg:{{data.chatId}}:{{data.topicId|0}}",
+      "reason": "A Telegram message. Reply with telegram.message.send({chatId, topicId, text}) of BOT_APP."
+    },
+    {
+      "id": "edited", "node": "BOT_APP",
+      "events": {"telegram.message.edited": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}, "required": ["chatId"]}},
+      "key": "tg:{{data.chatId}}:{{data.topicId|0}}",
+      "reason": "The message was edited."
+    }
+  ]
+}}
+```
+
+**Keep `"outgoing": {"const": false}`.** The bot reports its own messages too; without the filter the agent answers itself without end.
+
+## Configuration
+
+`apps` lists the agent APPs. The router creates one lease for each and changes it with the entry. An entry that is removed has its lease suspended; its sessions wait until it returns. All keys of an entry share its lease, so **make separate entries for people who must not see each other's data**.
+
+`defaults` and `chat` of a rule hold the settings of a new session: `app`, `model`, `effort`, `instructions`, `cwd`, `project`, `skills`. Instructions of both are joined. Without `cwd` the agent loads no `AGENTS.md` and no skills.
+
+A rule:
+
+| Field | Meaning |
+| --- | --- |
+| `node`, `events` | as in a subscription: a name, a list or `{NAME: SCHEMA of the data}` |
+| `key` | which session: a template over `data.…`, `from` and `name`. `{{data.topicId\|0}}` gives a value for a missing field; otherwise such an event is skipped |
+| `reason` | tells the agent why it gets the event and what to do |
+| `track` | what to do while an earlier record waits or is being worked on, see below |
+| `batch.key` | only events with the same value travel together. Events of one source that come within 200 ms are one message, up to ten |
+| `chat` | settings for a new session |
+
+### Track
+
+| `track` | The original is | Default | Also |
+| --- | --- | --- | --- |
+| `absent` | unknown | `enqueue` | `ignore` |
+| `pending` | waiting | `enqueue` | `replace`, `remove`, `ignore` |
+| `processing` | in the running turn | `steer`: joins the turn | `enqueue`, `ignore` |
+
+Without `track.key` the original is the last record of the session, so a new message joins the running turn. With it, records are matched by this template. To let an edit replace the message that still waits, give both rules `"key": "{{data.message.messageId}}"`, and the rule for edits `"absent": "ignore", "pending": "replace"`. A rule for messages with such a key no longer joins the running turn: each message is a new original.
+
+### Rotation
+
+After a turn, a session above one of the limits in `defaults.rotate` (`maxTokens` 200000, never more than 80% of the model's window; `maxSize` `"50MB"`; `maxAge` `"7d"`) is replaced: it writes a summary, a new session reads it, and the old one is deleted. This takes a short turn of the agent. The summary is not stored by the router.
+
+## Work with sessions
+
+| Method | |
+| --- | --- |
+| `router.sessions.list`, `router.sessions.get({key})` | the keys with their sessions, queues and problems |
+| `router.chat.send({key, text})` | write to the agent yourself; a new key gets a session |
+| `router.sessions.clear({key, handoff?})` | start anew, with a summary if you like |
+| `router.sessions.switch({key, app})` | go on with another agent APP |
+| `router.sessions.delete({key})` | delete the key with its session and queue |
+| `router.status` | the agent APPs, waiting keys and missing permissions |
+
+An agent can subscribe its own session to more events with `router.subscriptions.add`. It gets only events that its lease may receive, so add `events` to `lease.rpc` for that. These subscriptions stay when the session is replaced.
+
+## What can get lost
+
+- Events that come while the APP is stopped or restarts on command. Once the router has got an event, it is stored and survives a crash.
+- An event whose delivery was in doubt is sent again with `"repeated": true`.
+- While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.
+
+The terminals `router.setup` and `router.console` are planned.
+
+## Develop
+
+`npm test` runs the tests. `sh test/linux/run.sh PAPPAI_SOURCE` tests the packages in the controller's image with the real Codex and stand-ins for OpenAI and Telegram; it needs Docker, and `pappai-agent-kit` and `pappai-app-codex` next to this folder. Decisions are in [docs/dev](docs/dev/README.md).

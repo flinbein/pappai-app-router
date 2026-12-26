@@ -167,3 +167,15 @@ test('nothing of an event gets into the log', async t => {
   w.put('SECRET', {reason: 'SECRET'}); await w.tick(); await flush();
   assert.ok(w.logs.length && !w.logs.join().includes('SECRET'));
 });
+
+test('an agent that knows no such lease makes the router look at its leases', async t => {
+  const w = workerWorld(t);
+  w.agent.fail('create', error('permission_denied'));
+  w.put(1); await w.tick(); await w.tick(1000);
+  assert.deepEqual([w.agent.renewed, w.sent()], [1, [[1]]]);
+  w.agent.end('S1'); await w.tick();
+  w.agent.sessions.clear(); w.worker.gone('S1');
+  w.agent.lease = null;
+  w.put(2); await w.tick();
+  assert.deepEqual([w.agent.renewed, w.worker.problem.code], [2, 'lease_missing']);
+});

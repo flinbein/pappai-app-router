@@ -32,6 +32,8 @@ try {
     store = new Store(join(home, 'router.sqlite'));
   } catch (e) { throw new MethodError('home_unavailable', `This APP keeps its configuration and queues in $HOME and cannot use ${homedir()}: ${e.message}`); }
   router = createRouter({runtime, self, config, store});
+  // A call that is answered means that the router listens.
+  await router.listen();
   ready.resolve();
   await router.start();
 } catch (e) {

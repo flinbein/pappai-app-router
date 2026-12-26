@@ -1,0 +1,29 @@
+# Decisions
+
+| File | Does |
+| --- | --- |
+| `router.mjs` | the methods, and the way of an event to its worker |
+| `intake.mjs` | an event → rules → key → what `track` says |
+| `worker.mjs` | the queue of one key: messages, turns, rotation, commands |
+| `rotation.mjs` | when a session is due |
+| `leases.mjs` | one lease for each entry of `apps` |
+| `store.mjs` | SQLite |
+| `config.mjs`, `template.mjs` | the configuration and `{{…}}` |
+
+**The controller matches events.** The router calls `handler.subscriptions.set` with the IDs `rule:ID`, `app:NAME` and `sub:ID`, and `subscriptionIds` of an event name what it is for. These subscriptions survive a crash of the process, not a stop of the APP. A new list is tried before it is stored: one that the controller refuses would leave the router deaf at its next start.
+
+**A record of a rule is stored before the handler goes on.** Records are `pending`, `sending` (no answer yet) or `sent` (in the running turn), and are deleted with the end of the turn. A record that was `sending` when the process ended goes back marked `repeated`, because nobody knows whether the agent got it. The same holds for an answer that never came.
+
+**One loop for each key.** Messages, rotation and commands of the owner are steps of the same loop, so they never meet. A failure pauses the loop (1 s up to 1 min) and drops nothing, except a single event that the agent finds too large. News of the agent APP ends the pause.
+
+**`agent.busy` means two things.** With `data.turn` somebody else's turn runs in the session, and the loop waits for its end. Without it the account is full; the router does not see the turns of others end, so it asks again.
+
+**Ends of turns can be missed.** `ended` may come before the answer to `send`, so the last ends are remembered. An end that nobody told about is found with `agent.session.turn.get`, once a minute and at every start.
+
+**Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` deletes it and begins again from the old session, which is deleted last.
+
+**Rules of the owner need no check against the lease,** subscriptions of agents do: `checkPermissions` with `as: LEASE` for every event, with its data.
+
+**The agent is known by its lease and its tag.** Only the agent APP can enter the lease and set the tag `session`, so the lease of an entry opens `router.me` and `router.subscriptions.*` for the agents of this entry alone.
+
+**Nothing of an event is logged,** nor the message of an error, which may repeat it.

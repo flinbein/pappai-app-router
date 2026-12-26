@@ -18,7 +18,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 
 \`\`\`json
 {"config": {
-  "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "methods": "telegram.message.send"}], "files": {"open": ["workspace"]}, "exec": true}}},
+  "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "methods": "telegram.message.send"}], "files": {"open": [{"origin": "..", "key": "workspace", "action": "open"}]}, "exec": true}}},
   "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d"}},
   "rules": [{
     "id": "message", "node": "BOT_APP",

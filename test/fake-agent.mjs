@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
+import { tidy } from '../src/tidy.mjs';
 import { KeyWorker } from '../src/worker.mjs';
 import { validateRouterConfig } from '../src/config.mjs';
 
@@ -63,14 +64,14 @@ export function workerWorld(t, {defaults = {}, chat = {}} = {}) {
   const changes = [], logs = [], workers = [], denied = new Set();
   const make = () => {
     const w = new KeyWorker({key: 'k', store, config: () => config, changed: (change, data) => changes.push([change, data.session]), log: m => logs.push(m),
-      agent: {call: agent.call, lease: () => agent.lease, renew: async () => { agent.renewed++; }, allowed: async (app, sub) => !denied.has(`${app}:${sub.events}`)}});
+      agent: {call: agent.call, node: app => app, discard: () => { void tidy({store, call: agent.call}); }, lease: () => agent.lease, renew: async () => { agent.renewed++; }, allowed: async (app, sub) => !denied.has(`${app}:${sub.events}`)}});
     workers.push(w);
     agent.onEvent = e => w.turn(e);
     return w;
   };
   t.after(() => { for (const w of workers) w.close(); store.close(); rmSync(dir, {recursive: true, force: true}); });
   store.bind('k', {app: 'codex', chat});
-  const world = {store, agent, config, changes, logs, denied, make, worker: make(), session: () => store.key('k').session,
+  const world = {tidy: () => tidy({store, call: agent.call}), store, agent, config, changes, logs, denied, make, worker: make(), session: () => store.key('k').session,
     put(n, {steer = false, absent = 'enqueue', source = 'BOT', batch = null, track = null, reason = 'r'} = {}) {
       store.enqueue({key: 'k', track, batch, source, absent, steer, body: {event: {from: source, name: 'msg', data: {n}}, rules: ['a'], reasons: {a: reason}}});
       world.worker.wake();

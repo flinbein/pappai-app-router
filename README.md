@@ -59,13 +59,13 @@ pappai call ROUTER_APP router.config.set @router.json
   "rules": [
     {
       "id": "message", "node": "BOT_APP",
-      "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}, "required": ["outgoing"]}}, "required": ["chatId"]}},
+      "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}, "required": ["outgoing"]}}, "required": ["chatId", "message"]}},
       "key": "tg:{{data.chatId}}:{{data.topicId|0}}",
       "reason": "A Telegram message. Reply with telegram.message.send({chatId, topicId, text}) of BOT_APP."
     },
     {
       "id": "edited", "node": "BOT_APP",
-      "events": {"telegram.message.edited": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}, "required": ["chatId"]}},
+      "events": {"telegram.message.edited": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}, "required": ["outgoing"]}}, "required": ["chatId", "message"]}},
       "key": "tg:{{data.chatId}}:{{data.topicId|0}}",
       "reason": "The message was edited."
     }
@@ -73,7 +73,7 @@ pappai call ROUTER_APP router.config.set @router.json
 }}
 ```
 
-**Keep `"outgoing": {"const": false}`.** The bot reports its own messages too; without the filter the agent answers itself without end.
+**Keep `"outgoing": {"const": false}` in every rule for messages and edits.** The bot reports its own messages and edits too; without the filter the agent answers itself without end.
 
 ## Configuration
 
@@ -117,12 +117,15 @@ After a turn, a session above one of the limits in `defaults.rotate` (`maxTokens
 | `router.sessions.delete({key})` | delete the key with its session and queue |
 | `router.status` | the agent APPs, waiting keys and missing permissions |
 
+A session that is no longer needed is deleted when its APP can be reached; until then `router.status` counts it as `undeleted`.
+
 An agent can subscribe its own session to more events with `router.subscriptions.add`. It gets only events that its lease may receive, so add `events` to `lease.rpc` for that. These subscriptions stay when the session is replaced.
 
 ## What can get lost
 
 - Events that come while the APP is stopped or restarts on command. Once the router has got an event, it is stored and survives a crash.
-- An event whose delivery was in doubt is sent again with `"repeated": true`.
+- An event of a subscription that an agent made is stored only after its permission check, a moment after it came.
+- An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or whose session was deleted, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
 - While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.
 
 The terminals `router.setup` and `router.console` are planned.

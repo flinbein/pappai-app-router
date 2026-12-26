@@ -54,7 +54,7 @@ export class Intake {
     for (const rule of rules) {
       const track = rule.track.key === undefined ? null : render(rule.track.key, event);
       if (rule.track.key !== undefined && track === null) continue;
-      const found = store.find(key, track);
+      const found = store.find(key, track, event.from);
       const state = found ? (found.state === 'pending' ? 'pending' : 'processing') : 'absent';
       // Without a track key a running turn counts, also one that somebody else started.
       const seen = track === null && store.key(key)?.turn ? 'processing' : state;

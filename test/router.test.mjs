@@ -111,10 +111,17 @@ test('a configuration is taken whole or not at all', async t => {
   await assert.rejects(w.call('router.config.set', {config: {...CONFIG, apps: {...CONFIG.apps, codex: {node: 'OTHER'}}}}), {code: 'app_in_use'});
 });
 
+test('a method with a schema is checked too', async t => {
+  const w = await setup(t);
+  w.denied.add('ROUTER call BOT msg.send');
+  const {warnings} = await w.call('router.config.set', {config: {...CONFIG, apps: {...CONFIG.apps, codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', methods: {'msg.send': {type: 'object'}}}]}}}}});
+  assert.deepEqual(warnings.map(x => x.field), ['/apps/codex/lease/rpc/0']);
+});
+
 test('the status names what does not work', async t => {
   const w = await setup(t);
   let s = await w.call('router.status');
-  assert.deepEqual([s.apps.codex, s.sessions, s.warnings, s.configVersion], [{node: 'PROFILE', lease: 'L1', state: 'ok', account: 'ok'}, {total: 0, waiting: [], dropped: 0}, [], 1]);
+  assert.deepEqual([s.apps.codex, s.sessions, s.warnings, s.configVersion], [{node: 'PROFILE', lease: 'L1', state: 'ok', account: 'ok'}, {total: 0, waiting: [], dropped: 0, undeleted: 0}, [], 1]);
   assert.ok(!JSON.stringify(s).includes('example.com'));
   w.leases.get('L1').suspended = true;
   w.denied.add('ROUTER call PROFILE agent.session.send'); w.denied.add('ROUTER call BOT msg.send');
@@ -180,7 +187,7 @@ test('commands of the owner change the subscriptions too', async t => {
   await w.call('router.sessions.clear', {key: 'tg:5'});
   assert.ok(!w.subscribed.at(-1).includes(`sub:${id}`));
   await w.message(5);
-  await w.call('router.sessions.delete', {key: 'tg:5'});
+  await w.call('router.sessions.delete', {key: 'tg:5'}); await flush();
   assert.deepEqual([(await w.call('router.sessions.list')).sessions, w.agent.sessions.size], [[], 0]);
   await w.message(5);
   assert.equal(w.agent.sessions.size, 1, 'the key can come back');

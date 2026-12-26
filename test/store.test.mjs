@@ -44,18 +44,24 @@ test('records keep the order in which they came, also when one is replaced', t =
 test('a record is absent, pending or processing', t => {
   const s = open(t)();
   const id = s.enqueue(record(1, {track: 'm1'}));
-  assert.equal(s.find('k', 'm1').state, 'pending');
-  assert.equal(s.find('k', 'm2'), null);
+  assert.equal(s.find('k', 'm1', 'BOT').state, 'pending');
+  assert.equal(s.find('k', 'm2', 'BOT'), null);
   assert.equal(s.find('k', null).id, id, 'without a track key any record of the session counts');
   s.mark([id], {state: 'sending'});
   s.mark([id], {state: 'sent', turn: 'T'});
-  assert.deepEqual([s.find('k', 'm1').state, s.find('k', 'm1').turn], ['sent', 'T']);
+  assert.deepEqual([s.find('k', 'm1', 'BOT').state, s.find('k', 'm1', 'BOT').turn], ['sent', 'T']);
   s.enqueue(record(2, {track: 'm1'}));
-  assert.equal(s.find('k', 'm1').state, 'pending', 'what still waits goes first');
+  assert.equal(s.find('k', 'm1', 'BOT').state, 'pending', 'what still waits goes first');
   assert.equal(s.find('k', null).state, 'sent', 'without a track key the running turn goes first');
   s.done('k', 'T');
   assert.equal(s.count('k'), 1);
   assert.equal(s.find('other', null), null);
+});
+
+test('a track key belongs to its source', t => {
+  const s = open(t)();
+  s.enqueue(record(1, {track: '5', source: 'BOT'}));
+  assert.deepEqual([s.find('k', '5', 'OTHER'), s.find('k', '5', 'BOT').body.n], [null, 1]);
 });
 
 test('a full queue refuses a record and counts it', t => {

@@ -8,6 +8,7 @@
 | `rotation.mjs` | when a session is due |
 | `leases.mjs` | one lease for each entry of `apps` |
 | `store.mjs` | SQLite |
+| `tidy.mjs` | deletes sessions that no key needs |
 | `config.mjs`, `template.mjs` | the configuration and `{{…}}` |
 
 **The controller matches events.** The router calls `handler.subscriptions.set` with the IDs `rule:ID`, `app:NAME` and `sub:ID`, and `subscriptionIds` of an event name what it is for. These subscriptions survive a crash of the process, not a stop of the APP. A new list is tried before it is stored: one that the controller refuses would leave the router deaf at its next start.
@@ -16,11 +17,15 @@
 
 **One loop for each key.** Messages, rotation and commands of the owner are steps of the same loop, so they never meet. A failure pauses the loop (1 s up to 1 min) and drops nothing, except a single event that the agent finds too large. News of the agent APP ends the pause.
 
+**No key waits for the deletion of a session.** Its APP may be stopped or gone. The session is written down in the same transaction that takes it from the key, and deleted later.
+
+**A failed turn gives its events back,** because nobody else would tell the sender. Three deliveries at most: an event that breaks every turn must not spend turns without end.
+
 **`agent.busy` means two things.** With `data.turn` somebody else's turn runs in the session, and the loop waits for its end. Without it the account is full; the router does not see the turns of others end, so it asks again.
 
 **Ends of turns can be missed.** `ended` may come before the answer to `send`, so the last ends are remembered. An end that nobody told about is found with `agent.session.turn.get`, once a minute and at every start.
 
-**Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` deletes it and begins again from the old session, which is deleted last.
+**Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` leaves it and begins again from the old session. A command that deletes the key's session ends a rotation that is under way, and so do ten minutes.
 
 **Rules of the owner need no check against the lease,** subscriptions of agents do: `checkPermissions` with `as: LEASE` for every event, with its data.
 

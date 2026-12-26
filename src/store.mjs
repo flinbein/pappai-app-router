@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
-const QUEUE_MAX = 1000;
+const QUEUE_MAX = 1000, DELIVERIES_MAX = 3;
 const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt'];
 const parse = v => v === null ? null : JSON.parse(v);
 const json = v => v === undefined || v === null ? null : JSON.stringify(v);
@@ -26,6 +26,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, steer INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS orphans(session TEXT PRIMARY KEY, node TEXT NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session); CREATE INDEX IF NOT EXISTS keys_by_next ON keys(next);
       CREATE INDEX IF NOT EXISTS keys_by_use ON keys(usedAt, key); CREATE INDEX IF NOT EXISTS subscriptions_by_key ON subscriptions(key);`);
   }
@@ -33,6 +34,7 @@ export class Store {
 
   /** All of the changes or none. */
   tx(run) {
+    if (this.#db.isTransaction) return run();
     this.#db.exec('BEGIN IMMEDIATE');
     try { const r = run(); this.#db.exec('COMMIT'); return r; } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
   }
@@ -54,7 +56,7 @@ export class Store {
   /** The sessions of an APP are gone; its keys, their queues and subscriptions stay. */
   forgetSessions(app) {
     this.tx(() => {
-      this.#sql("DELETE FROM records WHERE state = 'sent' AND key IN (SELECT key FROM keys WHERE app = ?)").run(app);
+      for (const {key} of this.byApp(app)) this.requeue(key);
       this.#sql('UPDATE keys SET session = NULL, turn = NULL WHERE app = ?').run(app);
       this.#sql('UPDATE keys SET next = NULL, nextApp = NULL WHERE nextApp = ?').run(app);
     });
@@ -73,7 +75,13 @@ export class Store {
     return {rows: page.map(r => ({...this.#key(r), usedAt: r.usedAt})), ...(found.length > limit ? {cursor: Buffer.from(JSON.stringify([last.usedAt, last.key])).toString('base64url')} : {})};
   }
 
-  totals() { const {total, dropped} = this.#sql('SELECT count(*) AS total, coalesce(sum(dropped), 0) AS dropped FROM keys').get(); return {total, dropped}; }
+  totals() { const {total, dropped} = this.#sql('SELECT count(*) AS total, coalesce(sum(dropped), 0) AS dropped FROM keys').get(); return {total, dropped, undeleted: this.orphans().length}; }
+
+  // ---- Sessions that no key needs, until their APP has deleted them
+
+  orphan(node, session) { this.#sql('INSERT OR IGNORE INTO orphans(session, node) VALUES(?, ?)').run(session, node); }
+  orphans() { return this.#sql('SELECT node, session FROM orphans').all().map(r => ({...r})); }
+  adopted(session) { this.#sql('DELETE FROM orphans WHERE session = ?').run(session); }
 
   // ---- Records
 
@@ -94,11 +102,11 @@ export class Store {
   }
   sending(key) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'sending' ORDER BY id").all(key).map(r => this.#record(r)); }
   /**
-   * The last record with this track key, one that still waits before one in a turn. Without a track key: the last record
+   * The last record of a source with this track key, one that still waits before one in a turn. Without a track key: the last record
    * of the session, one in a turn first. @returns {Record | null}
    */
-  find(key, track) {
-    return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR track = ?) ORDER BY (state = 'pending') = (? IS NOT NULL) DESC, id DESC LIMIT 1").get(key, track, track, track));
+  find(key, track, source = null) {
+    return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR (track = ? AND source = ?)) ORDER BY (state = 'pending') = (? IS NOT NULL) DESC, id DESC LIMIT 1").get(key, track, track, source, track));
   }
   /** After a start: nobody knows whether the agent got what an earlier process was sending. */
   recover() {
@@ -111,6 +119,21 @@ export class Store {
   mark(ids, {state, turn = null}) { for (const id of ids) this.#sql('UPDATE records SET state = ?, turn = ? WHERE id = ?').run(state, turn, id); }
   /** The turn has ended, and with it the records that it had taken; without a turn: of every turn. */
   done(key, turn = null) { this.#sql("DELETE FROM records WHERE key = ? AND state = 'sent' AND (? IS NULL OR turn = ?)").run(key, turn, turn); }
+  /** Nobody worked on these records to the end, in one turn or in all: they wait again, unless that happened too often. */
+  requeue(key, turn = null) {
+    return this.tx(() => {
+      const found = this.#sql("SELECT * FROM records WHERE key = ? AND state = 'sent' AND (? IS NULL OR turn = ?)").all(key, turn, turn).map(r => this.#record(r));
+      let tries = 0;
+      for (const {id, body} of found) {
+        const now = (body.tries ?? 0) + 1;
+        tries = Math.max(tries, now);
+        if (now >= DELIVERIES_MAX) { this.remove(id); this.drop(key); continue; }
+        this.replace(id, {...body, repeated: true, tries: now});
+        this.#sql("UPDATE records SET state = 'pending', turn = NULL, steer = 0 WHERE id = ?").run(id);
+      }
+      return tries;
+    });
+  }
   /** The keys that have something to do after a start. */
   waiting() { return this.#sql('SELECT key FROM records UNION SELECT key FROM keys WHERE turn IS NOT NULL OR next IS NOT NULL').all().map(r => r.key); }
 

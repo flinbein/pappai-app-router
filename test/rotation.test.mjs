@@ -74,10 +74,12 @@ test('a half-made session is deleted even when its APP starts later than the rou
   await endOf(w);
   const half = w.store.key('k').next;
   w.agent.fail('delete', error('pappai.app_stopped'));
-  w.restart(); await w.tick(0);
-  assert.equal(w.agent.sessions.has(half), true);
-  await w.tick(1000);
-  assert.equal(w.agent.sessions.has(half), false);
+  w.put(2);
+  w.agent.state.tokens = 10;
+  w.restart(); await w.tick();
+  assert.deepEqual([w.agent.sessions.has(half), w.sent().at(-1)], [true, [2]], 'the key does not wait for it');
+  await w.tidy();
+  assert.deepEqual([w.agent.sessions.has(half), w.store.orphans()], [false, []]);
 });
 
 test('a session that takes no more input is replaced, in the last resort without a summary', async t => {
@@ -132,12 +134,65 @@ test('a switch that fails changes nothing', async t => {
   assert.deepEqual([w.store.key('k').app, w.session(), w.store.key('k').next], ['codex', 'S1', null]);
 });
 
-test('a deleted key leaves nothing; an unreachable agent keeps it', async t => {
+test('a deleted key leaves nothing, also when its agent does not answer', async t => {
   const w = await used(t);
   w.agent.fail('delete', error('account_unavailable'));
-  await assert.rejects(w.worker.remove(), {code: 'account_unavailable'});
-  assert.equal(w.session(), 'S1');
   w.put(2);
   await w.worker.remove();
+  assert.equal(w.agent.sessions.size, 1);
+  await w.tidy();
   assert.deepEqual([w.store.key('k'), w.store.count('k'), w.agent.sessions.size, w.changes.at(-1)], [null, 0, 0, ['unbound', 'S1']]);
+});
+
+test('a busy account does not cost a session its context', async t => {
+  const w = await used(t);
+  await endOf(w);
+  w.agent.fail('send', error('agent.session_too_large'));
+  w.agent.fail('handoff', error('agent.busy'), 3); w.agent.fail('handoff', error('account_unavailable'), 2);
+  w.put(2); await w.tick();
+  for (const ms of [1000, 2000, 5000, 15_000, 30_000]) await w.tick(ms);
+  assert.ok(w.store.key('k').next, 'the handoff goes on when there is room');
+  await endOf(w, w.store.key('k').next); await w.tick();
+  assert.deepEqual([w.agent.inputs().some(i => i.includes('"handoff":null')), w.sent().at(-1)], [false, [2]]);
+});
+
+test('a command does not wait for a new session that reads its summary', async t => {
+  const w = await used(t);
+  w.agent.state.tokens = 900;
+  await endOf(w);
+  const {next} = w.store.key('k');
+  assert.ok(next);
+  let done = false;
+  void w.worker.clear({}).then(() => { done = true; });
+  await w.tick(0); await w.tidy();
+  assert.deepEqual([done, w.session(), w.store.key('k').next, w.agent.sessions.size], [true, null, null, 0]);
+});
+
+test('a summary that is never read ends the attempt', async t => {
+  const w = await used(t);
+  w.agent.state.tokens = 900;
+  await endOf(w);
+  const {next} = w.store.key('k');
+  for (let i = 0; i < 11; i++) await w.tick(60_000);
+  assert.notEqual(w.store.key('k').next, next);
+  assert.equal(w.session(), 'S1');
+});
+
+test('a key whose agent APP was deleted can be cleared', async t => {
+  const w = await used(t);
+  w.agent.fail('delete', error('pappai.not_found'));
+  await w.worker.clear({}); await w.tick(0);
+  assert.deepEqual([w.session(), w.store.orphans()], [null, []]);
+});
+
+test('a cleared key does not renew its fresh session', async t => {
+  const w = await used(t);
+  w.agent.state.tokens = 900;
+  w.agent.fail('handoff', error('agent.provider_error'));
+  await endOf(w);
+  await w.worker.clear({});
+  w.agent.state.tokens = 10;
+  w.put(2); await w.tick(1000); await w.tick();
+  await endOf(w); await w.tick(5000);
+  assert.equal(w.agent.named('handoff').length, 1);
 });

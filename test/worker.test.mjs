@@ -109,7 +109,8 @@ test('a session that somebody deleted is forgotten with its turn', async t => {
   w.put(2);
   w.agent.sessions.clear();
   w.worker.gone('S1'); await w.tick();
-  assert.deepEqual([w.sent(), w.changes.map(c => c[0])], [[[1], [2]], ['bound', 'unbound', 'rebound']]);
+  assert.deepEqual([w.sent(), w.changes.map(c => c[0])], [[[1], [1, 2]], ['bound', 'unbound', 'rebound']]);
+  assert.equal(JSON.parse(w.agent.inputs()[1]).repeated, true);
 });
 
 test('an input that is too large is halved, a single one is dropped', async t => {
@@ -178,4 +179,41 @@ test('an agent that knows no such lease makes the router look at its leases', as
   w.agent.lease = null;
   w.put(2); await w.tick();
   assert.deepEqual([w.agent.renewed, w.worker.problem.code], [2, 'lease_missing']);
+});
+
+test('the events of a failed turn come again, three times at most', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick();
+  for (let i = 0; i < 4; i++) { if (w.store.key('k').turn) w.agent.end('S1', 'failed'); await w.tick(60_000); }
+  assert.deepEqual([w.sent(), w.agent.inputs().map(i => !!JSON.parse(i).repeated)], [[[1], [1], [1]], [false, true, true]]);
+  assert.deepEqual([w.store.key('k').dropped, w.store.find('k', null)], [1, null]);
+  w.put(2); await w.tick();
+  w.agent.end('S1', 'interrupted'); await w.tick(60_000);
+  assert.equal(w.sent().length, 4, 'a turn that a person stopped is over');
+});
+
+test('an edit while the session is being made still counts', async t => {
+  const w = workerWorld(t);
+  w.put(1, {track: 'a'}); w.put(2, {track: 'b'});
+  w.agent.fail('create', () => {
+    const {id, body} = w.store.find('k', 'a', 'BOT');
+    w.store.replace(id, {...body, event: {...body.event, data: {n: 'EDITED'}}});
+    w.store.remove(w.store.find('k', 'b', 'BOT').id);
+  });
+  await w.tick();
+  assert.deepEqual(w.sent(), [['EDITED']]);
+});
+
+test('a batch is limited by its size, and halved when the provider refuses it', async t => {
+  const w = workerWorld(t);
+  const big = 'x'.repeat(250_000);
+  for (let i = 0; i < 5; i++) w.put(big);
+  await w.tick();
+  assert.equal(w.sent()[0].length, 3);
+  w.agent.end('S1'); await w.tick(); w.agent.end('S1'); await w.tick();
+  const from = w.sent().length;
+  w.agent.fail('send', error('agent.provider_error'), 2);
+  for (const n of [1, 2, 3, 4]) w.put(n);
+  for (const ms of [200, 1000, 2000]) await w.tick(ms);
+  assert.deepEqual(w.sent().slice(from).map(b => b.length), [4, 2, 1]);
 });

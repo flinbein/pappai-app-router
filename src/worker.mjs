@@ -5,11 +5,17 @@ import { chatSettings } from './config.mjs';
 import { due } from './rotation.mjs';
 
 const BATCH_MS = 200, BATCH_MAX = 10, CHECK_MS = 60_000, TRIES = 3;
+// The input limit of Codex is about a million characters.
+const BATCH_CHARS = 800_000, HANDOFF_MS = 10 * 60_000;
 const PAUSES = [1000, 2000, 5000, 15_000, 30_000, 60_000];
 // After any other failure the agent may have got the message.
 const REFUSED = new Set(['agent.busy', 'agent.turn_ended', 'agent.session_too_large', 'agent.session_not_found', 'agent.input_too_large', 'agent.environment_failed',
   'account_unavailable', 'lease_revoked', 'lease_suspended', 'lease_missing', 'pappai.permission_denied', 'pappai.not_found', 'pappai.invalid_input']);
 const GONE = new Set(['agent.session_not_found', 'lease_revoked', 'pappai.lease_revoked']);
+// The agent is only away or full: this says nothing about the session.
+const TEMPORARY = new Set(['agent.busy', 'account_unavailable', 'lease_suspended', 'lease_missing', 'pappai.app_stopped', 'pappai.permission_denied']);
+// After a turn that failed, by the number of deliveries.
+const FAILED_MS = [0, 10_000, 60_000];
 // The agent does not tell a lease that is gone from one that it may not use.
 const DOUBT = new Set([...GONE, 'permission_denied', 'lease_missing']);
 const closed = () => new MethodError('router_stopped', 'The router is stopping');
@@ -22,13 +28,13 @@ export class KeyWorker {
   #o; #key; #closed = false; #busy = false; #dirty = false; #timer; #jobs = [];
   #ready = null; #limit = BATCH_MAX; #checkAt = 0; #retryAt = 0; #attempt = 0;
   #rotation = null; #used = false; #lost = false;
-  #ended = new Map(); #heard = () => {};
+  #ended = new Map(); #heard = () => {}; #stopWaiting = () => {};
   /** Why nothing goes on: {code, at}, or null. */
   problem = null;
 
   /**
    * @param {{key: string, store: import('./store.mjs').Store, config: () => object, changed: (change: string, data: object) => void, log: (message: string) => void,
-   *   agent: {call(app: string, method: string, input: object): Promise<any>, lease(app: string): string | null, renew(app: string): Promise<void>, allowed(app: string, subscription: object): Promise<boolean>}}} options
+   *   agent: {call(app: string, method: string, input: object): Promise<any>, node(app: string): string | undefined, discard(): void, lease(app: string): string | null, renew(app: string): Promise<void>, allowed(app: string, subscription: object): Promise<boolean>}}} options
    */
   constructor({key, ...options}) { this.#key = key; this.#o = options; }
 
@@ -54,18 +60,19 @@ export class KeyWorker {
   /** Somebody deleted a session. */
   gone(session) {
     if (this.#o.store.key(this.#key)?.session !== session) return;
+    this.#o.store.requeue(this.#key);
     this.#forget();
     this.#changed('unbound', session);
     this.#kick();
   }
-  close() { this.#closed = true; clearTimeout(this.#timer); this.#heard(); for (const j of this.#jobs.splice(0)) j.reject(closed()); }
+  close() { this.#closed = true; clearTimeout(this.#timer); this.#heard(); this.#stopWaiting(closed()); for (const j of this.#jobs.splice(0)) j.reject(closed()); }
 
   // ---- Commands of the owner
 
   clear({handoff = false}) { return this.#job(!handoff, async () => {
     const {session} = this.#row();
     if (session && handoff) return this.#handOver();
-    if (session) { await this.#delete(this.#row().app, session, true); this.#forget(); this.#changed('unbound', session); }
+    if (session) { this.#leave(this.#row().app, session, () => this.#forget()); this.#changed('unbound', session); }
     if (!handoff) this.#o.store.clearSubscriptions(this.#key);
   }); }
   switchTo(app) { return this.#job(false, async () => {
@@ -79,8 +86,7 @@ export class KeyWorker {
   }); }
   remove() { return this.#job(true, async () => {
     const {app, session} = this.#row();
-    if (session) await this.#delete(app, session, true);
-    this.#o.store.unbind(this.#key);
+    this.#leave(app, session, () => this.#o.store.unbind(this.#key));
     this.#changed('unbound', session, app);
   }); }
 
@@ -92,6 +98,7 @@ export class KeyWorker {
     if (this.#closed) return Promise.reject(closed());
     const {promise, resolve, reject} = Promise.withResolvers();
     this.#jobs.push({now, reject, run: () => run().then(resolve, reject)});
+    if (now) this.#stopWaiting(new MethodError('superseded', 'Another command came first'));
     this.#kick();
     return promise;
   }
@@ -125,7 +132,7 @@ export class KeyWorker {
     let row = store.key(this.#key);
     if (!row) { for (const j of this.#jobs.splice(0)) j.reject(new MethodError('key_not_found', 'No such key')); return null; }
     // A session that did not get to take over: the rotation begins again.
-    if (row.next) { await this.#dropNext(row, true); this.#used = true; return 0; }
+    if (row.next) { this.#dropNext(row); this.#used = true; return 0; }
     const job = this.#jobs.findIndex(j => j.now || !row.turn);
     if (job >= 0) { await this.#jobs.splice(job, 1)[0].run(); return 0; }
     const now = Date.now();
@@ -150,7 +157,8 @@ export class KeyWorker {
     const batch = this.#batch(store.pending(this.#key, this.#limit));
     if (!batch.length) return null;
     if (this.#early()) return this.#early();
-    if (!row.session) row = await this.#create(row);
+    // Meanwhile an edit may have changed what waits.
+    if (!row.session) { await this.#create(row); return 0; }
     return this.#send(row, batch, 'new');
   }
 
@@ -159,7 +167,8 @@ export class KeyWorker {
   #batch([first, ...rest]) {
     if (!first) return [];
     if (first.body.text !== undefined) return [first];
-    const end = rest.findIndex(r => r.source !== first.source || r.batch !== first.batch || r.body.text !== undefined);
+    let chars = JSON.stringify(first.body).length;
+    const end = rest.findIndex(r => r.source !== first.source || r.batch !== first.batch || r.body.text !== undefined || (chars += JSON.stringify(r.body).length) > BATCH_CHARS);
     return [first, ...(end < 0 ? rest : rest.slice(0, end))];
   }
   #input(records) {
@@ -205,7 +214,9 @@ export class KeyWorker {
         log(`an event of ${records[0].source} is too large for the agent and was dropped`);
         return 0;
       case 'lease_revoked': case 'pappai.lease_revoked': await this.#o.agent.renew(row.app); // fall through
-      case 'agent.session_not_found': if (store.key(this.#key)?.session === row.session) this.#forget(); break;
+      case 'agent.session_not_found': if (store.key(this.#key)?.session === row.session) { store.requeue(this.#key); this.#forget(); } break;
+      // One of them may be what the provider does not take.
+      default: if (records.length > 1 && !TEMPORARY.has(e.code)) this.#limit = Math.ceil(records.length / 2);
     }
     throw e;
   }
@@ -214,7 +225,13 @@ export class KeyWorker {
 
   #finish(turn, status) {
     const {store, log} = this.#o;
-    if (status === 'failed') log('a turn failed; the events in it stay in the history of the session');
+    if (status === 'failed') {
+      const tries = store.requeue(this.#key, turn);
+      if (tries) {
+        log(`a turn failed; its events ${tries < FAILED_MS.length ? 'are sent again' : 'were dropped'}`);
+        if (tries < FAILED_MS.length) { this.problem = {code: 'turn_failed', at: Date.now()}; this.#retryAt = Date.now() + FAILED_MS[tries]; }
+      }
+    }
     store.tx(() => { store.done(this.#key, turn); if (store.key(this.#key)?.turn === turn) store.bind(this.#key, {turn: null}); });
     this.#used = true;
   }
@@ -230,15 +247,15 @@ export class KeyWorker {
       return e.code === 'agent.turn_not_found' ? 'interrupted' : GONE.has(e.code) ? 'gone' : null;
     }
   }
-  async #wait(app, session, turn) {
+  async #wait(app, session, turn, over) {
     for (;;) {
-      if (this.#closed) throw closed();
+      if (this.#closed || over.now) throw closed();
       if (this.#ended.has(turn)) return this.#ended.get(turn);
       const {promise, resolve} = Promise.withResolvers(), timer = setTimeout(resolve, CHECK_MS);
       this.#heard = resolve;
       await promise;
       clearTimeout(timer);
-      if (this.#closed || this.#ended.has(turn)) continue;
+      if (this.#closed || over.now || this.#ended.has(turn)) continue;
       const status = await this.#status(app, session, turn);
       if (status) return status;
     }
@@ -248,7 +265,7 @@ export class KeyWorker {
 
   #call(app, method, input) { return this.#o.agent.call(app, `agent.session.${method}`, input); }
   #changed(change, session, app = this.#o.store.key(this.#key)?.app) { this.#o.changed(change, {key: this.#key, app, session}); }
-  #forget() { const {store} = this.#o; store.tx(() => { store.done(this.#key); store.bind(this.#key, {session: null, turn: null}); }); this.#used = false; }
+  #forget() { const {store} = this.#o; store.tx(() => { store.done(this.#key); store.bind(this.#key, {session: null, turn: null}); }); this.#used = false; this.#rotation = null; this.#lost = false; }
   async #open(app, {chat}) {
     const {agent, config} = this.#o, {defaults} = config(), lease = agent.lease(app);
     if (!lease) throw new MethodError('lease_missing', 'The entry of this key has no lease');
@@ -266,13 +283,11 @@ export class KeyWorker {
     this.#changed(row.createdAt === null ? 'bound' : 'rebound', session);
     return store.key(this.#key);
   }
-  /** strict: an agent that does not answer is an error, since the session would stay behind. */
-  async #delete(app, session, strict = false) {
-    try { await this.#call(app, 'delete', {session}); } catch (e) {
-      if (GONE.has(e.code)) return;
-      if (strict) throw e;
-      this.#o.log(`an old session was not deleted: ${e.code ?? e.name}`);
-    }
+  /** The key goes on without a session. Its APP deletes it when it can. */
+  #leave(app, session, change) {
+    const {store, agent} = this.#o, node = agent.node(app);
+    store.tx(() => { if (session && node) store.orphan(node, session); change(); });
+    agent.discard();
   }
 
   // ---- Rotation
@@ -282,34 +297,40 @@ export class KeyWorker {
     try { await this.#handOver(); } catch (e) {
       if (this.#closed) throw e;
       if (e.code === 'agent.busy' && e.data?.turn) return this.#refused(e, row, []);
-      if (++rotation.tries < TRIES) throw e;
+      // The rotation is still due, after the command.
+      if (e.code === 'superseded') return 0;
+      if (TEMPORARY.has(e.code) || ++rotation.tries < TRIES) throw e;
       this.#rotation = null;
       this.#o.log(`a session was not renewed: ${e.code ?? e.name}`);
-      if (rotation.force) { this.#lost = true; await this.#delete(row.app, row.session); this.#forget(); }
+      if (rotation.force) { this.#leave(row.app, row.session, () => this.#forget()); this.#lost = true; }
       this.#fine();
     }
     return 0;
   }
   /** Moves the key to a new session that has read the summary of the present one. The summary is only in memory. */
   async #handOver({app = this.#row().app, dropped = []} = {}) {
-    const {store} = this.#o, row = this.#row();
-    const {output} = await this.#call(row.app, 'handoff', {session: row.session});
+    const row = this.#row();
+    // A command that deletes the session does not wait for the agent, and a turn that never ends does not hold the key.
+    const stop = Promise.withResolvers(), late = setTimeout(() => stop.reject(new MethodError('handoff_timeout', 'The handoff took too long')), HANDOFF_MS);
+    stop.promise.catch(() => {});
+    this.#stopWaiting = e => { stop.reject(e); this.#heard(); };
+    try { await this.#moveTo(row, app, dropped, work => Promise.race([work, stop.promise])); } finally { clearTimeout(late); this.#stopWaiting = () => {}; stop.reject(closed()); }
+  }
+  async #moveTo(row, app, dropped, race) {
+    const {store} = this.#o;
+    const {output} = await race(this.#call(row.app, 'handoff', {session: row.session}));
     const session = await this.#open(app, row);
     store.bind(this.#key, {next: session, nextApp: app});
     try {
       const {turn} = await this.#call(app, 'send', {session, turn: 'new', input: JSON.stringify({handoff: output, ...(dropped.length ? {dropped} : {})})});
-      const status = await this.#wait(app, session, turn);
+      const over = {now: false};
+      const status = await race(this.#wait(app, session, turn, over)).finally(() => { over.now = true; });
       if (status !== 'completed') throw new MethodError('handoff_failed', 'The new session did not take the summary');
-    } catch (e) { if (!this.#closed) await this.#dropNext(store.key(this.#key)); throw e; }
-    store.bind(this.#key, {app, session, turn: null, createdAt: Date.now(), next: null, nextApp: null});
+    } catch (e) { if (!this.#closed) this.#dropNext(store.key(this.#key)); throw e; }
+    this.#leave(row.app, row.session, () => store.bind(this.#key, {app, session, turn: null, createdAt: Date.now(), next: null, nextApp: null}));
     this.#rotation = null; this.#used = false;
     this.#fine();
     this.#changed('rebound', session);
-    await this.#delete(row.app, row.session);
   }
-  async #dropNext(row, strict) {
-    if (!row?.next) return;
-    await this.#delete(row.nextApp, row.next, strict);
-    this.#o.store.bind(this.#key, {next: null, nextApp: null});
-  }
+  #dropNext(row) { if (row?.next) this.#leave(row.nextApp, row.next, () => this.#o.store.bind(this.#key, {next: null, nextApp: null})); }
 }

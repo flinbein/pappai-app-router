@@ -4,9 +4,10 @@ import { checkChat, checkTrack, validateRouterConfig } from './config.mjs';
 import { Intake, subscriptionList } from './intake.mjs';
 import { AppLeases, permission } from './leases.mjs';
 import { matchesTemplate } from './template.mjs';
+import { tidy } from './tidy.mjs';
 import { KeyWorker } from './worker.mjs';
 
-const SUBSCRIPTIONS_MAX = 50, STATUS_MS = 5000;
+const SUBSCRIPTIONS_MAX = 50, STATUS_MS = 5000, TIDY_MS = 60_000;
 const denied = message => new MethodError('permission_denied', message);
 /** The names of an event selector that can be checked before an event comes: those without a wildcard. */
 const plainNames = events => (typeof events === 'string' ? [events] : Array.isArray(events) ? events : Object.keys(Object(events))).filter(n => typeof n === 'string' && !n.includes('*'));
@@ -25,9 +26,21 @@ export function createRouter({runtime, self, config, store, log = m => console.e
 
   // ---- The agent APPs
 
+  let tidying;
+  const clean = async () => {
+    clearTimeout(tidying);
+    await tidy({store, call: runtime.call});
+    if (stopped || !store.orphans().length) return;
+    clearTimeout(tidying);
+    tidying = setTimeout(() => void clean(), TIDY_MS);
+    tidying.unref();
+  };
+  const nodeOf = app => settings().apps[app]?.node ?? store.leases()[app]?.node;
   const agent = {
+    node: nodeOf,
+    discard: () => void clean(),
     call(app, method, input) {
-      const node = settings().apps[app]?.node ?? store.leases()[app]?.node;
+      const node = nodeOf(app);
       if (!node) throw new MethodError('lease_missing', 'This entry is not in the configuration');
       return runtime.call(node, method, input);
     },
@@ -79,7 +92,8 @@ export function createRouter({runtime, self, config, store, log = m => console.e
     for (const [name, {node, lease}] of Object.entries(c.apps)) {
       need(`/apps/${name}`, {node, lease: true, methods: 'agent.**', events: 'agent.**'}, Promise.all([runtime.check({type: 'lease', node}), call(node, 'agent.session.send'), mayReceive(node, 'agent.session.turn')]).then(all => all.every(Boolean)));
       (lease?.rpc ?? []).forEach((rule, i) => {
-        if (typeof rule?.node === 'string' && typeof rule.methods === 'string' && !rule.methods.includes('*') && !rule.deny) need(`/apps/${name}/lease/rpc/${i}`, {node: rule.node, methods: rule.methods}, call(rule.node === '.' ? self : rule.node, rule.methods));
+        const methods = rule?.deny ? [] : plainNames(rule?.methods);
+        for (const n of nodesOf(rule?.node)) if (methods.length) need(`/apps/${name}/lease/rpc/${i}`, {node: n, methods: methods.length === 1 ? methods[0] : methods}, Promise.all(methods.map(m => call(n === '.' ? self : n, m))).then(all => all.every(Boolean)));
       });
     }
     c.rules.forEach((rule, i) => {
@@ -102,7 +116,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
   }
 
   async function describe(r) {
-    const state = r.session ? await runtime.call(settings().apps[r.app]?.node ?? store.leases()[r.app]?.node, 'agent.session.get', {session: r.session}).catch(() => ({})) : {};
+    const state = r.session ? await runtime.call(nodeOf(r.app), 'agent.session.get', {session: r.session}).catch(() => ({})) : {};
     const problem = workers.get(r.key)?.problem;
     return {key: r.key, app: r.app, session: r.session, turn: r.turn, ...(state.usage ? {usage: state.usage} : {}), ...(state.size !== undefined ? {size: state.size} : {}),
       ...(state.updatedAt !== undefined ? {updatedAt: state.updatedAt} : {}), queued: store.count(r.key), ...(r.dropped ? {dropped: r.dropped} : {}), ...(problem ? {problem} : {})};
@@ -197,7 +211,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       const {name, data, subscriptionIds} = event;
       const from = subscriptionIds.filter(id => id.startsWith('app:')).map(id => id.slice(4));
       if (from.length) {
-        if (name === 'agent.status.changed') { for (const [key, w] of workers) if (from.includes(store.key(key)?.app)) w.retry(); }
+        if (name === 'agent.status.changed') { for (const [key, w] of workers) if (from.includes(store.key(key)?.app)) w.retry(); void clean(); }
         else {
           const r = typeof data?.session === 'string' ? store.keyOf(data.session) : null;
           if (r && from.includes(r.session === data.session ? r.app : r.nextApp)) {
@@ -216,7 +230,8 @@ export function createRouter({runtime, self, config, store, log = m => console.e
     async start() {
       await exclusive(async () => { leaseWarnings = await leases.apply(settings().apps); });
       for (const key of store.waiting()) worker(key).start();
+      void clean();
     },
-    stop() { stopped = true; for (const w of workers.values()) w.close(); },
+    stop() { stopped = true; clearTimeout(tidying); for (const w of workers.values()) w.close(); },
   };
 }

@@ -52,6 +52,7 @@ test('a record is absent, pending or processing', t => {
   assert.deepEqual([s.find('k', 'm1').state, s.find('k', 'm1').turn], ['sent', 'T']);
   s.enqueue(record(2, {track: 'm1'}));
   assert.equal(s.find('k', 'm1').state, 'pending', 'what still waits goes first');
+  assert.equal(s.find('k', null).state, 'sent', 'without a track key the running turn goes first');
   s.done('k', 'T');
   assert.equal(s.count('k'), 1);
   assert.equal(s.find('other', null), null);

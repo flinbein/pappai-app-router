@@ -13,8 +13,8 @@ const json = v => v === undefined || v === null ? null : JSON.stringify(v);
 
 /** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, dropped: number}} Key
  *  next: a session that is about to take the place of `session` */
-/** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
- *  sending: no answer yet; sent: a part of the running turn */
+/** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, steer: boolean, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
+ *  sending: no answer yet; sent: a part of the running turn; steer: only for the running turn, otherwise `absent` says what happens */
 
 export class Store {
   #db; #cache = new Map();
@@ -23,7 +23,7 @@ export class Store {
     this.#db = new DatabaseSync(file);
     this.#db.exec(`PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
-      CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, steer INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session);
@@ -62,18 +62,21 @@ export class Store {
 
   // ---- Records
 
-  #record(r) { return r ? {...r, body: JSON.parse(r.body)} : null; }
+  #record(r) { return r ? {...r, steer: !!r.steer, body: JSON.parse(r.body)} : null; }
   /** Its ID, or null when the queue of the key is full. */
-  enqueue({key, track, batch, source, absent, body}) {
+  enqueue({key, track, batch, source, absent, steer = false, body}) {
     if (this.count(key) >= QUEUE_MAX) { this.drop(key); return null; }
-    return Number(this.#sql('INSERT INTO records(key, track, batch, source, absent, body) VALUES(?, ?, ?, ?, ?, ?)').run(key, track, batch, source, absent, JSON.stringify(body)).lastInsertRowid);
+    return Number(this.#sql('INSERT INTO records(key, track, batch, source, absent, steer, body) VALUES(?, ?, ?, ?, ?, ?, ?)').run(key, track, batch, source, absent, steer ? 1 : 0, JSON.stringify(body)).lastInsertRowid);
   }
   count(key) { return this.#sql("SELECT count(*) AS n FROM records WHERE key = ? AND state != 'sent'").get(key).n; }
   pending(key, limit) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'pending' ORDER BY id LIMIT ?").all(key, limit).map(r => this.#record(r)); }
   sending(key) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'sending' ORDER BY id").all(key).map(r => this.#record(r)); }
-  /** The last record of a session with this track key, one that still waits before one in a turn. @returns {Record | null} */
+  /**
+   * The last record with this track key, one that still waits before one in a turn. Without a track key: the last record
+   * of the session, one in a turn first. @returns {Record | null}
+   */
   find(key, track) {
-    return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR track = ?) ORDER BY state = 'pending' DESC, id DESC LIMIT 1").get(key, track, track));
+    return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR track = ?) ORDER BY (state = 'pending') = (? IS NOT NULL) DESC, id DESC LIMIT 1").get(key, track, track, track));
   }
   replace(id, body) { this.#sql('UPDATE records SET body = ? WHERE id = ?').run(JSON.stringify(body), id); }
   remove(id) { this.#sql('DELETE FROM records WHERE id = ?').run(id); }

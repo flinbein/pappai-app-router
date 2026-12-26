@@ -78,6 +78,6 @@ export function workerWorld(t, {defaults = {}, chat = {}} = {}) {
     async tick(ms = 200) { await flush(); t.mock.timers.tick(ms); await flush(); },
     /** What reached the agent: the numbers of the events of every message. */
     sent: () => agent.inputs().map(i => { try { const m = JSON.parse(i); return m.events ? m.events.map(e => e.data.n) : Object.keys(m); } catch { return i; } }),
-    restart() { world.worker.close(); world.worker = make(); world.worker.start(); }};
+    restart() { world.worker.close(); store.recover(); world.worker = make(); world.worker.start(); }};
   return world;
 }

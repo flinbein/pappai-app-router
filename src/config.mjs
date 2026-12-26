@@ -6,7 +6,7 @@ import { validTemplate } from './template.mjs';
 const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
 const NAME = /^[\w-]{1,64}$/;
 const ACTIONS = {absent: ['enqueue', 'ignore'], pending: ['enqueue', 'replace', 'remove', 'ignore'], processing: ['enqueue', 'steer', 'ignore']};
-const TRACK = {absent: 'enqueue', pending: 'enqueue', processing: 'steer'};
+export const TRACK = {absent: 'enqueue', pending: 'enqueue', processing: 'steer'};
 const ROTATE = {maxTokens: 200000, maxSize: '50MB', maxAge: '7d'};
 const SETTINGS = ['model', 'effort', 'instructions', 'cwd', 'project', 'skills'];
 const UNITS = {m: 60e3, h: 3600e3, d: 86400e3};
@@ -34,6 +34,14 @@ export function checkChat(value, path, apps, extra = []) {
   fields(value, path, ['app', ...SETTINGS, ...extra]);
   if (value.app !== undefined && !Object.hasOwn(apps, value.app)) fail(`${path}/app`, 'no such entry in apps');
   try { sessionSettings({}, chatSettings(value)); } catch (e) { fail(path + (e.data?.path ?? '').replace(/^\/settings/, ''), e.message.replace(/^\S+: /, '')); }
+}
+
+/** What to do with a record by the state of its original, with the defaults. */
+export function checkTrack(value, path) {
+  const track = {...TRACK, ...fields(value, path, ['key', ...Object.keys(ACTIONS)])};
+  if (track.key !== undefined) template(track.key, `${path}/key`);
+  for (const [state, actions] of Object.entries(ACTIONS)) if (!actions.includes(track[state])) fail(`${path}/${state}`, `expected ${actions.join(', ')}`);
+  return track;
 }
 
 /** Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field. */
@@ -66,9 +74,7 @@ export function validateRouterConfig(value) {
     if (rule.events === undefined) fail(`${path}/events`, 'expected a name, a list or {NAME: SCHEMA}');
     template(rule.key, `${path}/key`);
     if (rule.reason !== undefined) text(rule.reason, `${path}/reason`);
-    const track = {...TRACK, ...fields(rule.track ?? {}, `${path}/track`, ['key', ...Object.keys(ACTIONS)])};
-    if (track.key !== undefined) template(track.key, `${path}/track/key`);
-    for (const [state, actions] of Object.entries(ACTIONS)) if (!actions.includes(track[state])) fail(`${path}/track/${state}`, `expected ${actions.join(', ')}`);
+    const track = checkTrack(rule.track ?? {}, `${path}/track`);
     if (rule.batch !== undefined) template(fields(rule.batch, `${path}/batch`, ['key']).key, `${path}/batch/key`);
     checkChat(rule.chat ?? {}, `${path}/chat`, apps);
     if ((rule.chat?.app ?? defaults.app) === undefined) fail(`${path}/chat/app`, 'name an entry of apps here or in defaults');

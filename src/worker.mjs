@@ -33,11 +33,7 @@ export class KeyWorker {
   // ---- What happens outside
 
   /** Goes on with what an earlier process left. */
-  start() {
-    const {store} = this.#o;
-    for (const r of store.sending(this.#key)) this.#back(r, true);
-    this.#kick();
-  }
+  start() { this.#kick(); }
   /** There is a new record. */
   wake() { this.#ready ??= Date.now() + BATCH_MS; this.#kick(); }
   /** The agent may be available again. */

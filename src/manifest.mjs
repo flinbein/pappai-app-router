@@ -1,0 +1,75 @@
+// The APP's manifest.
+const string = {type: 'string'}, integer = {type: 'integer'}, boolean = {type: 'boolean'};
+const object = (properties = {}, required = []) => ({type: 'object', additionalProperties: false, ...(required.length ? {required} : {}), properties});
+const describe = (schema, description) => ({...schema, description});
+const key = describe({type: 'string', minLength: 1, maxLength: 256}, 'The key of the session, as the rules make it.');
+const names = {anyOf: [string, {type: 'array', items: string}]};
+const events = describe({anyOf: [string, {type: 'array', items: string}, {type: 'object'}]}, 'A name, a list of names or {NAME: SCHEMA of the data}, as in permissions.');
+const chat = describe({type: 'object'}, '`app`, `model`, `effort`, `instructions`, `cwd`, `project`, `skills`; only for a new session.');
+const track = describe(object({key: string, absent: {enum: ['enqueue', 'ignore']}, pending: {enum: ['enqueue', 'replace', 'remove', 'ignore']}, processing: {enum: ['enqueue', 'steer', 'ignore']}}), 'What to do when the original record is unknown, waits or is in the running turn.');
+
+const DOC = `The router leads events of other APPs into sessions of agents. A rule gives every event a key; each key has one session, and events with the same key go there one turn after another.
+
+The agent works with the rights of this APP narrowed by the \`lease\` of its entry in \`apps\`. **Whoever can cause an event that a rule lets through drives an agent with these rights**, so filter by chat and sender. All keys of one entry share its rights: use separate entries for people who must not see each other's data.
+
+## Configure
+
+\`router.config.set\` replaces the configuration and answers with \`warnings\`:
+
+\`\`\`json
+{"config": {
+  "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "methods": "telegram.message.send"}], "files": {"open": ["workspace"]}, "exec": true}}},
+  "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d"}},
+  "rules": [{
+    "id": "message", "node": "BOT_APP",
+    "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}}}}},
+    "key": "tg:{{data.chatId}}", "reason": "A Telegram message. Reply with BOT_APP telegram.message.send({chatId, text})."
+  }]
+}}
+\`\`\`
+
+## Permissions of this APP
+
+| Rule | For |
+| --- | --- |
+| \`{"node": "AGENT_APP", "lease": true, "methods": "agent.**", "events": "agent.**"}\` | each agent APP |
+| \`{"node": "BOT_APP", "events": …}\` | the events of the rules and of the agents' subscriptions |
+| what \`lease.rpc\` of the entries gives | the agents: a lease never gives more than this APP has |
+
+\`router.status\` names what is missing.
+
+## For agents
+
+\`router.me\` and \`router.subscriptions.*\` work only from a session of this router. A subscription brings only events that the lease of the session may receive.`;
+
+/**
+ * @param {string} root the absolute path of this package
+ * @param {string} node the path of Node
+ */
+export function manifest(root, node) {
+  const method = (description, properties, required, extra = {}) => ({type: 'method', handler: 'main', description, ...extra, schema: {input: object(properties, required)}});
+  const read = {readOnly: true}, long = {timeoutMs: null};
+  return {
+    handlers: {main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
+    features: {
+      router: {type: 'document', description: 'How to lead events into sessions of agents, and the permissions it needs.', doc: DOC},
+      'router.status': method('Read the state of the agent APPs, the keys that wait and the missing permissions.', {}, [], read),
+      'router.config.get': method('Read the configuration.', {}, [], read),
+      'router.config.set': method('Replace the configuration; answers with warnings about missing permissions.', {
+        config: object({apps: {type: 'object'}, defaults: {type: 'object'}, rules: {type: 'array', items: {type: 'object'}}}), baseVersion: {type: 'integer', minimum: 0},
+        strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config']),
+      'router.sessions.list': method('List the keys with their sessions, the last used first.', {cursor: string, limit: {...integer, minimum: 1, maximum: 100}}, [], read),
+      'router.sessions.get': method('Read the state of a key.', {key}, ['key'], read),
+      'router.sessions.clear': method('Start a key anew. With `handoff` the new session gets a summary and the subscriptions stay.', {key, handoff: boolean}, ['key'], long),
+      'router.sessions.switch': method('Move a key to another agent APP: the new session starts from a summary.', {key, app: describe(string, 'The name of an entry in `apps`.')}, ['key', 'app'], long),
+      'router.sessions.delete': method('Delete a key with its session, queue and subscriptions.', {key}, ['key'], long),
+      'router.chat.send': method('Write to the agent of a key as a person: the text goes as it is. A new key gets a session.', {key, text: {type: 'string', minLength: 1}, chat}, ['key', 'text']),
+      'router.sessions.changed': {type: 'event', description: 'A key got a session (`bound`), another one (`rebound`) or lost it (`unbound`).',
+        schema: {data: {type: 'object', properties: {key: string, change: {enum: ['bound', 'rebound', 'unbound']}, app: string, session: {type: ['string', 'null']}}}}},
+      'router.me': method('For agents: read the key of this session, its rules and subscriptions.', {}, [], read),
+      'router.subscriptions.list': method('For agents: list the subscriptions of this session.', {}, [], read),
+      'router.subscriptions.add': method('For agents: receive more events in this session.', {node: names, events, reason: describe(string, 'Comes with every event: what to do with it.'), track}, ['node', 'events']),
+      'router.subscriptions.delete': method('For agents: delete a subscription of this session.', {id: string}, ['id']),
+    },
+  };
+}

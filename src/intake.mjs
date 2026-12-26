@@ -1,10 +1,10 @@
 // From an event to a record in the queue of a key. The controller has already matched the event: its subscriptionIds
 // name the rules, the subscriptions of agents and the agent APPs that it is for.
+import { TRACK } from './config.mjs';
 import { render } from './template.mjs';
 
 const AGENT_EVENTS = ['agent.session.turn', 'agent.sessions.changed', 'agent.status.changed'];
 const DATA_MAX = 256 * 1024;
-const TRACK = {absent: 'enqueue', pending: 'enqueue', processing: 'steer'};
 
 /** What the handler of the router subscribes to. */
 export const subscriptionList = (config, store) => [

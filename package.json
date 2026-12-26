@@ -4,6 +4,7 @@
   "description": "A pappai APP that leads events into sessions of agents",
   "repository": {"type": "git", "url": "git+https://github.com/flinbein/pappai-app-router.git"},
   "type": "module",
+  "bin": {"pappai-app-router-setup": "bin/setup.mjs"},
   "engines": {"node": ">=24.2.0"},
   "files": ["bin/", "src/"],
   "publishConfig": {"access": "public"},

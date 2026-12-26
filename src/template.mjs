@@ -17,3 +17,6 @@ export function render(template, event) {
   });
   return failed || !text || text.length > MAX ? null : text;
 }
+
+/** Whether a template could have made this text. */
+export const matchesTemplate = (template, text) => new RegExp(`^${template.split(PLACE).filter((_, i) => i % 3 === 0).map(RegExp.escape).join('[^]+')}$`).test(text);

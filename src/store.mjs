@@ -73,6 +73,8 @@ export class Store {
     return {rows: page.map(r => ({...this.#key(r), usedAt: r.usedAt})), ...(found.length > limit ? {cursor: Buffer.from(JSON.stringify([last.usedAt, last.key])).toString('base64url')} : {})};
   }
 
+  totals() { const {total, dropped} = this.#sql('SELECT count(*) AS total, coalesce(sum(dropped), 0) AS dropped FROM keys').get(); return {total, dropped}; }
+
   // ---- Records
 
   #record(r) { return r ? {...r, steer: !!r.steer, body: JSON.parse(r.body)} : null; }
@@ -97,6 +99,12 @@ export class Store {
    */
   find(key, track) {
     return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR track = ?) ORDER BY (state = 'pending') = (? IS NOT NULL) DESC, id DESC LIMIT 1").get(key, track, track, track));
+  }
+  /** After a start: nobody knows whether the agent got what an earlier process was sending. */
+  recover() {
+    this.tx(() => {
+      for (const {id, body} of this.#sql("SELECT * FROM records WHERE state = 'sending'").all()) { this.replace(id, {...JSON.parse(body), repeated: true}); this.mark([id], {state: 'pending'}); }
+    });
   }
   replace(id, body) { this.#sql('UPDATE records SET body = ? WHERE id = ?').run(JSON.stringify(body), id); }
   remove(id) { this.#sql('DELETE FROM records WHERE id = ?').run(id); }

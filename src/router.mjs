@@ -1,0 +1,222 @@
+// The router: its methods, and the way of an event to the worker of its key.
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { checkChat, checkTrack, validateRouterConfig } from './config.mjs';
+import { Intake, subscriptionList } from './intake.mjs';
+import { AppLeases, permission } from './leases.mjs';
+import { matchesTemplate } from './template.mjs';
+import { KeyWorker } from './worker.mjs';
+
+const SUBSCRIPTIONS_MAX = 50, STATUS_MS = 5000;
+const denied = message => new MethodError('permission_denied', message);
+/** The names of an event selector that can be checked before an event comes: those without a wildcard. */
+const plainNames = events => (typeof events === 'string' ? [events] : Array.isArray(events) ? events : Object.keys(Object(events))).filter(n => typeof n === 'string' && !n.includes('*'));
+const nodesOf = node => (Array.isArray(node) ? node : [node]).filter(n => typeof n === 'string');
+/** The input of a method is no configuration. */
+const asInput = run => { try { return run(); } catch (e) { throw e.code === 'invalid_config' ? new MethodError('invalid_input', e.message, e.data) : e; } };
+
+/**
+ * @param {{runtime: object, self: string, config: import('@flinbein/pappai-agent-kit/config').ConfigStore, store: import('./store.mjs').Store, log?: (message: string) => void}} options
+ */
+export function createRouter({runtime, self, config, store, log = m => console.error(m)}) {
+  const leases = new AppLeases({runtime, store, self}), workers = new Map();
+  const settings = () => config.get().config;
+  let stopped = false, leaseWarnings = [], deaf = [];
+  store.recover();
+
+  // ---- The agent APPs
+
+  const agent = {
+    call(app, method, input) {
+      const node = settings().apps[app]?.node ?? store.leases()[app]?.node;
+      if (!node) throw new MethodError('lease_missing', 'This entry is not in the configuration');
+      return runtime.call(node, method, input);
+    },
+    lease: app => leases.id(app),
+    renew: async () => { leaseWarnings = await leases.apply(settings().apps); },
+    /** Whether a subscription may bring anything through the lease of an entry. */
+    async allowed(app, {node, events}) {
+      const as = leases.id(app);
+      if (!as) return false;
+      return (await Promise.all(nodesOf(node).flatMap(n => plainNames(events).map(event => mayReceive(n, event, as))))).every(Boolean);
+    },
+  };
+  const mayReceive = async (node, event, as) => {
+    try { return await runtime.check({type: 'event', node: node === '.' ? self : node, event}, {...(as ? {as} : {}), mode: 'withoutData'}) !== 'denied'; } catch { return false; }
+  };
+
+  // ---- Keys
+
+  let refused = false;
+  const changed = (change, data) => {
+    runtime.publish('router.sessions.changed', {key: data.key, change, app: data.app, session: data.session})
+      .catch(e => { if (!refused) log(`router.sessions.changed was not published: ${e.code}`); refused = true; });
+  };
+  const worker = key => {
+    let w = workers.get(key);
+    if (!w) workers.set(key, w = new KeyWorker({key, store, config: settings, agent, changed, log}));
+    return w;
+  };
+  const row = key => { const r = store.key(key); if (!r) throw new MethodError('key_not_found', 'No such key'); return r; };
+  const intake = new Intake({store, config: settings, log, wake: key => { if (!stopped) worker(key).wake(); },
+    allowed: (app, {from, name, data}) => { const as = leases.id(app); return as !== null && runtime.check({type: 'event', node: from, event: name, data}, {as}); }});
+
+  /** Subscriptions are replaced one change at a time: the last one must win. */
+  let changing = Promise.resolve();
+  const exclusive = run => { const done = changing.then(run); changing = done.catch(() => {}); return done; };
+  const subscribe = async (c = settings(), extra = []) => { await runtime.subscribe([...subscriptionList(c, store), ...extra]); deaf = []; };
+  const command = async (key, run) => {
+    row(key);
+    try { await run(worker(key)); } finally { await exclusive(() => subscribe()); }
+    return {};
+  };
+
+  // ---- What the configuration lacks
+
+  async function warningsOf(c) {
+    const warnings = [], checks = [];
+    const need = (field, rule, check) => checks.push(check.catch(() => false).then(ok => { if (!ok) warnings.push({field, code: 'permission_denied', hint: permission(rule)}); }));
+    const call = async (node, method) => await runtime.check({type: 'call', node, method}, {mode: 'withoutData'}) !== 'denied';
+    for (const [name, {node, lease}] of Object.entries(c.apps)) {
+      need(`/apps/${name}`, {node, lease: true, methods: 'agent.**', events: 'agent.**'}, Promise.all([runtime.check({type: 'lease', node}), call(node, 'agent.session.send'), mayReceive(node, 'agent.session.turn')]).then(all => all.every(Boolean)));
+      (lease?.rpc ?? []).forEach((rule, i) => {
+        if (typeof rule?.node === 'string' && typeof rule.methods === 'string' && !rule.methods.includes('*') && !rule.deny) need(`/apps/${name}/lease/rpc/${i}`, {node: rule.node, methods: rule.methods}, call(rule.node === '.' ? self : rule.node, rule.methods));
+      });
+    }
+    c.rules.forEach((rule, i) => {
+      const names = plainNames(rule.events);
+      for (const node of nodesOf(rule.node)) if (names.length) need(`/rules/${i}`, {node, events: names.length === 1 ? names[0] : names}, Promise.all(names.map(n => mayReceive(node, n))).then(all => all.every(Boolean)));
+    });
+    await Promise.all(checks);
+    return warnings.sort((a, b) => a.field < b.field ? -1 : 1);
+  }
+  const merged = (found, more) => [...found, ...more.filter(w => !found.some(f => f.field === w.field))];
+
+  async function appState(name, {node}) {
+    const lease = store.leases()[name];
+    const state = !lease ? 'missing' : await runtime.call(lease.lease, '$.lease.get').then(l => l.suspended ? 'suspended' : 'ok', () => 'missing');
+    let timer;
+    const late = new Promise(r => { timer = setTimeout(r, STATUS_MS, 'no_answer'); });
+    const account = await Promise.race([late, runtime.call(node, 'agent.status').then(s => s.account?.state ?? 'unknown', e => String(e.code ?? 'error').replace(/^pappai\./, ''))]);
+    clearTimeout(timer);
+    return {node, lease: lease?.lease ?? null, state, account};
+  }
+
+  async function describe(r) {
+    const state = r.session ? await runtime.call(settings().apps[r.app]?.node ?? store.leases()[r.app]?.node, 'agent.session.get', {session: r.session}).catch(() => ({})) : {};
+    const problem = workers.get(r.key)?.problem;
+    return {key: r.key, app: r.app, session: r.session, turn: r.turn, ...(state.usage ? {usage: state.usage} : {}), ...(state.size !== undefined ? {size: state.size} : {}),
+      ...(state.updatedAt !== undefined ? {updatedAt: state.updatedAt} : {}), queued: store.count(r.key), ...(r.dropped ? {dropped: r.dropped} : {}), ...(problem ? {problem} : {})};
+  }
+
+  /** The key of the agent that calls. Its lease is known to the controller; the holder of the lease named the session. */
+  function caller({call}) {
+    const app = call.lease && leases.app(call.lease), session = call.tag?.session;
+    const r = app && session ? store.keyOf(session) : null;
+    if (!r || (r.session === session ? r.app : r.nextApp) !== app) throw denied('Only the agent of a session of this router may call this');
+    return {...r, app, session};
+  }
+  const publicSubscription = ({id, node, events, reason, track}) => ({id, node, events, ...(reason !== null ? {reason} : {}), ...(track ? {track} : {})});
+
+  const methods = {
+    'router.status': async () => {
+      const {config: c, version} = config.get();
+      const [states, warnings] = await Promise.all([Promise.all(Object.entries(c.apps).map(async ([name, entry]) => [name, await appState(name, entry)])), warningsOf(c)]);
+      const waiting = [...workers].filter(([, w]) => w.problem).map(([key, w]) => ({key, ...w.problem, queued: store.count(key)}));
+      return {apps: Object.fromEntries(states), sessions: {...store.totals(), waiting}, warnings: merged([...deaf, ...warnings], leaseWarnings), configVersion: version};
+    },
+    'router.config.get': () => config.get(),
+    'router.config.set': ({config: next, baseVersion, strict = false}) => exclusive(async () => {
+      const c = validateRouterConfig(next);
+      leases.check(c.apps);
+      const warnings = await warningsOf(c);
+      if (strict && warnings.length) throw new MethodError('invalid_config', warnings.map(w => `${w.field}: ${w.hint}`).join('; '), {warnings});
+      // The controller checks the nodes, names and schemas of the rules.
+      try { await subscribe(c); } catch (e) {
+        if (e.code !== 'pappai.invalid_input') throw e;
+        throw new MethodError('invalid_config', `/rules: ${e.message}`, {path: '/rules'});
+      }
+      let version;
+      try { ({version} = await config.set({config: next, baseVersion})); } catch (e) { await subscribe(); throw e; }
+      leaseWarnings = await leases.apply(c.apps);
+      for (const w of workers.values()) w.retry();
+      return {version, warnings: merged(warnings, leaseWarnings)};
+    }),
+    'router.sessions.list': async ({cursor, limit}) => {
+      const page = store.keys({cursor, limit});
+      return {sessions: await Promise.all(page.rows.map(describe)), ...(page.cursor ? {cursor: page.cursor} : {})};
+    },
+    'router.sessions.get': async ({key}) => { const r = row(key); return {...await describe(r), chat: r.chat, subscriptions: store.subscriptions(key).map(publicSubscription)}; },
+    'router.sessions.clear': ({key, handoff}) => command(key, w => w.clear({handoff})),
+    'router.sessions.switch': ({key, app}) => {
+      if (!Object.hasOwn(settings().apps, app)) throw new MethodError('app_not_found', 'No such entry in `apps`');
+      return command(key, w => w.switchTo(app));
+    },
+    'router.sessions.delete': ({key}) => command(key, async w => { await w.remove(); w.close(); if (workers.get(key) === w) workers.delete(key); }),
+    'router.chat.send': ({key, text, chat}) => {
+      const {apps, defaults} = settings(), r = store.key(key), usedAt = Date.now();
+      if (chat) asInput(() => checkChat(chat, '/chat', apps));
+      const app = chat?.app ?? defaults.app;
+      if (!r && !app) throw new MethodError('invalid_input', 'Name an entry of `apps` in `chat.app`', {path: '/chat/app'});
+      store.bind(key, r ? {usedAt, ...(chat && !r.session ? {chat, ...(chat.app ? {app} : {})} : {})} : {app, chat: chat ?? {}, usedAt});
+      if (store.enqueue({key, track: null, batch: null, source: 'chat', absent: 'enqueue', steer: !!r?.turn, body: {text}}) === null) throw new MethodError('queue_full', 'Too many messages wait for this session');
+      worker(key).wake();
+      return {key, queued: store.count(key)};
+    },
+    'router.me': (_, ctx) => {
+      const {key, app, session} = caller(ctx);
+      return {key, app, session, rules: settings().rules.filter(r => matchesTemplate(r.key, key)).map(({id, reason}) => ({id, ...(reason ? {reason} : {})})), subscriptions: store.subscriptions(key).map(publicSubscription)};
+    },
+    'router.subscriptions.list': (_, ctx) => ({subscriptions: store.subscriptions(caller(ctx).key).map(publicSubscription)}),
+    'router.subscriptions.add': ({node, events, reason = null, track = null}, ctx) => exclusive(async () => {
+      const {key, app} = caller(ctx);
+      if (track) asInput(() => checkTrack(track, '/track'));
+      if (store.subscriptions(key).length >= SUBSCRIPTIONS_MAX) throw new MethodError('too_many_subscriptions', `A session has at most ${SUBSCRIPTIONS_MAX} subscriptions`);
+      const names = plainNames(events), nodes = nodesOf(node);
+      for (const n of nodes) for (const e of names) {
+        if (!await mayReceive(n, e, leases.id(app))) throw denied(`The lease of this session may not receive ${e} of ${n}`);
+        if (!await mayReceive(n, e)) throw denied(`The router may not receive ${e} of ${n}`);
+      }
+      // Tried first: one that the controller refuses would stop all others at the next start.
+      try { await subscribe(settings(), [{id: 'new', node, events}]); } catch (e) { throw e.code === 'pappai.invalid_input' ? new MethodError('invalid_input', e.message) : e; }
+      if (!store.key(key)) throw denied('This session is gone');
+      const added = store.addSubscription(key, {node, events, reason, track});
+      await subscribe();
+      return added;
+    }),
+    'router.subscriptions.delete': ({id}, ctx) => exclusive(async () => {
+      if (!store.deleteSubscription(caller(ctx).key, id)) throw new MethodError('subscription_not_found', 'No such subscription of this session');
+      await subscribe();
+      return {};
+    }),
+  };
+
+  return {
+    methods,
+    onEvent(event) {
+      if (stopped) return;
+      const {name, data, subscriptionIds} = event;
+      const from = subscriptionIds.filter(id => id.startsWith('app:')).map(id => id.slice(4));
+      if (from.length) {
+        if (name === 'agent.status.changed') { for (const [key, w] of workers) if (from.includes(store.key(key)?.app)) w.retry(); }
+        else {
+          const r = typeof data?.session === 'string' ? store.keyOf(data.session) : null;
+          if (r && from.includes(r.session === data.session ? r.app : r.nextApp)) {
+            if (name === 'agent.session.turn') worker(r.key).turn(data); else if (name === 'agent.sessions.changed' && data.change === 'deleted') worker(r.key).gone(data.session);
+          }
+        }
+      }
+      void intake.handle(event);
+    },
+    async start() {
+      await exclusive(async () => {
+        await subscribe().catch(e => {
+          log(`the router receives no events: ${e.code ?? e.name}`);
+          deaf = [{field: '/rules', code: String(e.code ?? 'error').replace(/^pappai\./, ''), hint: `The router receives no events: ${e.message}`}];
+        });
+        leaseWarnings = await leases.apply(settings().apps);
+      });
+      for (const key of store.waiting()) worker(key).start();
+    },
+    stop() { stopped = true; for (const w of workers.values()) w.close(); },
+  };
+}

@@ -1,0 +1,107 @@
+// What the router keeps: which session a key has, the accepted events that no turn has finished yet, the subscriptions
+// of agents and the leases of the agent APPs. The history of a session stays with its agent APP.
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+
+const QUEUE_MAX = 1000;
+const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'usedAt'];
+const parse = v => v === null ? null : JSON.parse(v);
+const json = v => v === undefined || v === null ? null : JSON.stringify(v);
+
+/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, dropped: number}} Key
+ *  next: a session that is about to take the place of `session` */
+/** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
+ *  sending: no answer yet; sent: a part of the running turn */
+
+export class Store {
+  #db; #cache = new Map();
+  constructor(file) {
+    mkdirSync(dirname(file), {recursive: true, mode: 0o700});
+    this.#db = new DatabaseSync(file);
+    this.#db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session);
+      CREATE INDEX IF NOT EXISTS keys_by_use ON keys(usedAt, key); CREATE INDEX IF NOT EXISTS subscriptions_by_key ON subscriptions(key);`);
+  }
+  #sql(text) { let s = this.#cache.get(text); if (!s) this.#cache.set(text, s = this.#db.prepare(text)); return s; }
+
+  // ---- Keys
+
+  #key(r) { if (!r) return null; const {usedAt: _, ...row} = r; return {...row, chat: JSON.parse(row.chat)}; }
+  /** @returns {Key | null} */
+  key(key) { return this.#key(this.#sql('SELECT * FROM keys WHERE key = ?').get(key)); }
+  keyOf(session) { return this.#key(this.#sql('SELECT * FROM keys WHERE session = ?').get(session)); }
+  byApp(app) { return this.#sql('SELECT * FROM keys WHERE app = ? ORDER BY key').all(app).map(r => this.#key(r)); }
+  /** Changes a key, or makes it; `app` is needed for a new one. */
+  bind(key, patch) {
+    const values = Object.entries(patch).map(([k, v]) => { if (!FIELDS.includes(k)) throw new Error(`Unknown field of a key: ${k}`); return [k, k === 'chat' ? JSON.stringify(v) : v]; });
+    if (!this.#sql('SELECT 1 FROM keys WHERE key = ?').get(key)) this.#sql('INSERT INTO keys(key, app) VALUES(?, ?)').run(key, patch.app);
+    if (values.length) this.#sql(`UPDATE keys SET ${values.map(([k]) => `${k} = ?`)} WHERE key = ?`).run(...values.map(([, v]) => v), key);
+  }
+  /** The sessions of an APP are gone; its keys, their queues and subscriptions stay. */
+  forgetSessions(app) { this.#sql('UPDATE keys SET session = NULL, turn = NULL, next = NULL, createdAt = NULL WHERE app = ?').run(app); }
+  unbind(key) { for (const table of ['keys', 'records', 'subscriptions']) this.#sql(`DELETE FROM ${table} WHERE key = ?`).run(key); }
+  drop(key, n = 1) { this.#sql('UPDATE keys SET dropped = dropped + ? WHERE key = ?').run(n, key); }
+  /** One page of keys, the last used first. */
+  keys({cursor, limit = 50} = {}) {
+    let after = [Number.MAX_SAFE_INTEGER, ''];
+    if (cursor !== undefined) {
+      try { after = JSON.parse(Buffer.from(cursor, 'base64url').toString()); } catch { after = null; }
+      if (!Array.isArray(after) || !Number.isInteger(after[0]) || typeof after[1] !== 'string') throw new MethodError('invalid_cursor', 'The cursor is not from this list');
+    }
+    const found = this.#sql('SELECT * FROM keys WHERE (usedAt, key) < (?, ?) ORDER BY usedAt DESC, key DESC LIMIT ?').all(...after, limit + 1);
+    const page = found.slice(0, limit), last = page.at(-1);
+    return {rows: page.map(r => ({...this.#key(r), usedAt: r.usedAt})), ...(found.length > limit ? {cursor: Buffer.from(JSON.stringify([last.usedAt, last.key])).toString('base64url')} : {})};
+  }
+
+  // ---- Records
+
+  #record(r) { return r ? {...r, body: JSON.parse(r.body)} : null; }
+  /** Its ID, or null when the queue of the key is full. */
+  enqueue({key, track, batch, source, absent, body}) {
+    if (this.count(key) >= QUEUE_MAX) { this.drop(key); return null; }
+    return Number(this.#sql('INSERT INTO records(key, track, batch, source, absent, body) VALUES(?, ?, ?, ?, ?, ?)').run(key, track, batch, source, absent, JSON.stringify(body)).lastInsertRowid);
+  }
+  count(key) { return this.#sql("SELECT count(*) AS n FROM records WHERE key = ? AND state != 'sent'").get(key).n; }
+  pending(key, limit) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'pending' ORDER BY id LIMIT ?").all(key, limit).map(r => this.#record(r)); }
+  sending(key) { return this.#sql("SELECT * FROM records WHERE key = ? AND state = 'sending' ORDER BY id").all(key).map(r => this.#record(r)); }
+  /** The last record of a session with this track key, one that still waits before one in a turn. @returns {Record | null} */
+  find(key, track) {
+    return this.#record(this.#sql("SELECT * FROM records WHERE key = ? AND (? IS NULL OR track = ?) ORDER BY state = 'pending' DESC, id DESC LIMIT 1").get(key, track, track));
+  }
+  replace(id, body) { this.#sql('UPDATE records SET body = ? WHERE id = ?').run(JSON.stringify(body), id); }
+  remove(id) { this.#sql('DELETE FROM records WHERE id = ?').run(id); }
+  mark(ids, {state, turn = null}) { for (const id of ids) this.#sql('UPDATE records SET state = ?, turn = ? WHERE id = ?').run(state, turn, id); }
+  /** The turn has ended, and with it the records that it had taken. */
+  done(key, turn) { this.#sql("DELETE FROM records WHERE key = ? AND state = 'sent' AND turn = ?").run(key, turn); }
+  /** The keys that have something to do after a start. */
+  waiting() { return this.#sql('SELECT key FROM records UNION SELECT key FROM keys WHERE turn IS NOT NULL OR next IS NOT NULL').all().map(r => r.key); }
+
+  // ---- Subscriptions of agents
+
+  #subscription(r) { return {...r, node: JSON.parse(r.node), events: JSON.parse(r.events), track: parse(r.track)}; }
+  subscriptions(key) { return (key === undefined ? this.#sql('SELECT * FROM subscriptions ORDER BY rowid').all() : this.#sql('SELECT * FROM subscriptions WHERE key = ? ORDER BY rowid').all(key)).map(r => this.#subscription(r)); }
+  addSubscription(key, {node, events, reason, track}) {
+    const id = randomUUID();
+    this.#sql('INSERT INTO subscriptions(id, key, node, events, reason, track) VALUES(?, ?, ?, ?, ?, ?)').run(id, key, JSON.stringify(node), JSON.stringify(events), reason ?? null, json(track));
+    return {id};
+  }
+  deleteSubscription(key, id) { return this.#sql('DELETE FROM subscriptions WHERE key = ? AND id = ?').run(key, id).changes > 0; }
+  clearSubscriptions(key) { this.#sql('DELETE FROM subscriptions WHERE key = ?').run(key); }
+
+  // ---- Leases of the agent APPs
+
+  /** spec: what the lease was last given; off: the router itself has suspended it, because its entry is gone. */
+  leases() { return Object.fromEntries(this.#sql('SELECT * FROM leases').all().map(({app, node, lease, spec, off}) => [app, {node, lease, spec: JSON.parse(spec), off: !!off}])); }
+  setLease(app, value) {
+    if (value === null) this.#sql('DELETE FROM leases WHERE app = ?').run(app);
+    else this.#sql('INSERT OR REPLACE INTO leases(app, node, lease, spec, off) VALUES(?, ?, ?, ?, ?)').run(app, value.node, value.lease, JSON.stringify(value.spec ?? {}), value.off ? 1 : 0);
+  }
+  close() { if (this.#db.isOpen) this.#db.close(); }
+}

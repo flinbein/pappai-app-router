@@ -11,7 +11,7 @@ import { Store } from '../src/store.mjs';
 import { error, fakeAgent, flush } from './fake-agent.mjs';
 
 const rule = {id: 'new', node: 'BOT', events: 'msg.new', key: 'tg:{{data.chat}}', reason: 'A message.'};
-const CONFIG = {apps: {codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', discover: true, methods: 'msg.send'}]}}, claude: {node: 'OTHER'}}, defaults: {app: 'codex'}, rules: [rule]};
+const CONFIG = {apps: {codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', methods: 'msg.send'}]}}, claude: {node: 'OTHER'}}, defaults: {app: 'codex'}, rules: [rule]};
 
 async function setup(t, config = CONFIG, before = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'router-')), store = new Store(join(dir, 'r.sqlite')), agent = fakeAgent();
@@ -114,25 +114,8 @@ test('a configuration is taken whole or not at all', async t => {
 test('a method with a schema is checked too', async t => {
   const w = await setup(t);
   w.denied.add('ROUTER call BOT msg.send');
-  const {warnings} = await w.call('router.config.set', {config: {...CONFIG, apps: {...CONFIG.apps, codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', discover: true, methods: {'msg.send': {type: 'object'}}}]}}}}});
+  const {warnings} = await w.call('router.config.set', {config: {...CONFIG, apps: {...CONFIG.apps, codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', methods: {'msg.send': {type: 'object'}}}]}}}}});
   assert.deepEqual(warnings.map(x => x.field), ['/apps/codex/lease/rpc/0']);
-});
-
-test('an agent that cannot read the help of its methods is a warning', async t => {
-  const w = await setup(t);
-  const warnings = async rpc => (await w.call('router.config.set', {config: {...CONFIG, apps: {...CONFIG.apps, codex: {node: 'PROFILE', lease: {rpc}}}}})).warnings.map(x => [x.field, x.code]);
-  const hidden = [['/apps/codex/lease/rpc/0', 'help_hidden']];
-  assert.deepEqual(await warnings([{node: 'BOT', methods: 'msg.send'}]), hidden);
-  assert.deepEqual(await warnings([{node: 'BOT', methods: 'msg.send'}, {node: ['BOT'], discover: true}]), []);
-  assert.deepEqual(await warnings([{node: 'BOT', methods: 'msg.send'}, {node: true, discover: true}]), []);
-  assert.deepEqual(await warnings([{node: 'BOT', methods: 'msg.send'}, {node: 'TEAM/**', discover: true}]), [], 'a path is not guessed at');
-  assert.deepEqual(await warnings([{node: 'BOT', discover: true, deny: true}, {node: 'BOT', methods: 'msg.send'}]), [['/apps/codex/lease/rpc/1', 'help_hidden']]);
-  assert.deepEqual(await warnings([{node: '.', methods: 'router.status'}]), []);
-  // The lease gives it, but the router itself has no right to it.
-  w.denied.add('ROUTER help BOT');
-  const found = await w.call('router.config.set', {config: CONFIG});
-  assert.deepEqual(found.warnings.map(x => [x.field, x.code]), hidden);
-  assert.match(found.warnings[0].hint, /\{"node":"BOT","discover":true\}/);
 });
 
 test('the status names what does not work', async t => {

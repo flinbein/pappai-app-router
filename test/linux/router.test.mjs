@@ -63,9 +63,9 @@ async function world(t, {rotate} = {}) {
     features: {'telegram.message.send': method(), 'test.emit': method(), ...Object.fromEntries(['created', 'edited', 'deleted'].map(n => [`telegram.message.${n}`, events])), 'cron.daily': events, 'cron.secret': events}}});
   await own(bot, '$.lifecycle.start');
   const [first, second] = await Promise.all([codex('first'), codex('second')]);
-  const router = create('router', [...[first, second].map(node => ({node, lease: true, methods: 'agent.**', events: 'agent.**'})), {node: bot, discover: true, methods: 'telegram.**', events: true}, {node: '.', methods: true, events: true}]);
+  const router = create('router', [...[first, second].map(node => ({node, lease: true, methods: 'agent.**', events: 'agent.**'})), {node: bot, methods: 'telegram.**', events: true}, {node: '.', methods: true, events: true}]);
   await install(router, 'pappai-app-router');
-  const lease = {rpc: [{node: bot, discover: true, methods: 'telegram.message.send', events: 'cron.daily'}], files: {open: [{origin: '..', key: 'project', action: 'open'}]}, exec: true};
+  const lease = {rpc: [{node: bot, methods: 'telegram.message.send', events: 'cron.daily'}], files: {open: [{origin: '..', key: 'project', action: 'open'}]}, exec: true};
   const id = '{{data.message.messageId}}', chat = 'tg:{{data.chatId}}';
   const config = {apps: {first: {node: first, lease}, second: {node: second, lease}}, defaults: {app: 'first', cwd: dir, ...(rotate ? {rotate} : {})}, rules: [
     {id: 'new', node: bot, events: {'telegram.message.created': {properties: {message: {properties: {outgoing: {const: false}}}}}}, key: chat, reason: 'Reply.'},

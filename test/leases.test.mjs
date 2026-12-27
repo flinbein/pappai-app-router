@@ -6,7 +6,7 @@ import test from 'node:test';
 import { AppLeases } from '../src/leases.mjs';
 import { Store } from '../src/store.mjs';
 
-const OWN = {node: '.', discover: true, methods: ['router.me', 'router.subscriptions.*']};
+const OWN = {node: '.', methods: ['router.me', 'router.subscriptions.*']};
 const codex = (lease = {}) => ({codex: {node: 'PROFILE', lease}});
 
 /** pappai as far as leases go. */

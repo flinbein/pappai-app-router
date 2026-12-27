@@ -1,7 +1,7 @@
 // The router with real agent APPs in a real controller.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeTest from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
@@ -63,9 +63,9 @@ async function world(t, {rotate} = {}) {
     features: {'telegram.message.send': method(), 'test.emit': method(), ...Object.fromEntries(['created', 'edited', 'deleted'].map(n => [`telegram.message.${n}`, events])), 'cron.daily': events, 'cron.secret': events}}});
   await own(bot, '$.lifecycle.start');
   const [first, second] = await Promise.all([codex('first'), codex('second')]);
-  const router = create('router', [...[first, second].map(node => ({node, lease: true, methods: 'agent.**', events: 'agent.**'})), {node: bot, methods: 'telegram.**', events: true}, {node: '.', methods: true, events: true}]);
+  const router = create('router', [...[first, second].map(node => ({node, lease: true, methods: 'agent.**', events: 'agent.**'})), {node: bot, discover: true, methods: 'telegram.**', events: true}, {node: '.', methods: true, events: true}]);
   await install(router, 'pappai-app-router');
-  const lease = {rpc: [{node: bot, methods: 'telegram.message.send', events: 'cron.daily'}], files: {open: [{origin: '..', key: 'project', action: 'open'}]}, exec: true};
+  const lease = {rpc: [{node: bot, discover: true, methods: 'telegram.message.send', events: 'cron.daily'}], files: {open: [{origin: '..', key: 'project', action: 'open'}]}, exec: true};
   const id = '{{data.message.messageId}}', chat = 'tg:{{data.chatId}}';
   const config = {apps: {first: {node: first, lease}, second: {node: second, lease}}, defaults: {app: 'first', cwd: dir, ...(rotate ? {rotate} : {})}, rules: [
     {id: 'new', node: bot, events: {'telegram.message.created': {properties: {message: {properties: {outgoing: {const: false}}}}}}, key: chat, reason: 'Reply.'},
@@ -140,7 +140,8 @@ test('a killed router loses no event that it has got', async t => {
       const old = pids();
       execFileSync('sh', ['-c', `kill -9 ${old.join(' ')}`]);
       // pappai delivers an event at most once: what it writes to a process that has just died is gone. Later ones wait for the next.
-      await until('the end is noticed', () => !pids().some(p => old.includes(p)));
+      // A process that waits for the disk may outlive its command line, and holds the channel until it is gone.
+      await until('the end is noticed', () => !old.some(p => existsSync(`/proc/${p}`)));
       await sleep(50);
     }
   }

@@ -1,7 +1,7 @@
 // The router with real agent APPs in a real controller.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeTest from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
@@ -128,6 +128,13 @@ test('an agent subscribes itself within its lease', async t => {
   assert.deepEqual([w.inputs[1].events.map(e => [e.event, e.data]), Object.values(w.inputs[1].reasons)], [[['cron.daily', {day: 1}]], ['Every day.']]);
 });
 
+/** The controller knows the end of its own child once it has reaped it. Nobody reaps the others here: as zombies they are over. */
+const running = pid => {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+    return new RegExp(`^PPid:\\s+${process.pid}$`, 'm').test(status) || !/^State:\s+Z/m.test(status) || readdirSync(`/proc/${pid}/task`).length > 1;
+  } catch { return false; }
+};
 test('a killed router loses no event that it has got', async t => {
   const w = await world(t);
   const pids = () => execFileSync('sh', ['-c', 'pgrep -f "[p]appai-app-router/src/main.mjs" || true']).toString().trim().split('\n').filter(Boolean);
@@ -141,7 +148,7 @@ test('a killed router loses no event that it has got', async t => {
       execFileSync('sh', ['-c', `kill -9 ${old.join(' ')}`]);
       // pappai delivers an event at most once: what it writes to a process that has just died is gone. Later ones wait for the next.
       // A process that waits for the disk may outlive its command line, and holds the channel until it is gone.
-      await until('the end is noticed', () => !old.some(p => existsSync(`/proc/${p}`)));
+      await until('the end is noticed', () => !old.some(running));
       await sleep(50);
     }
   }

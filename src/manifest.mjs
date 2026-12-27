@@ -18,7 +18,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 
 \`\`\`json
 {"config": {
-  "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "methods": "telegram.message.send"}], "files": {"open": [{"origin": "..", "key": "workspace", "action": "open"}]}, "exec": true}}},
+  "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "discover": true, "methods": "telegram.message.send"}], "files": {"open": [{"origin": "..", "key": "workspace", "action": "open"}]}, "exec": true}}},
   "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d"}},
   "rules": [{
     "id": "message", "node": "BOT_APP",
@@ -34,7 +34,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 | --- | --- |
 | \`{"node": "AGENT_APP", "lease": true, "methods": "agent.**", "events": "agent.**"}\` | each agent APP |
 | \`{"node": "BOT_APP", "events": …}\` | the events of the rules and of the agents' subscriptions |
-| what \`lease.rpc\` of the entries gives | the agents: a lease never gives more than this APP has |
+| what \`lease.rpc\` of the entries gives | the agents: a lease never gives more than this APP has. With \`discover\`, or an agent cannot read how to call the methods |
 
 \`router.status\` names what is missing.
 

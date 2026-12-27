@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
-const OWN = {node: '.', methods: ['router.me', 'router.subscriptions.*']};
+const OWN = {node: '.', discover: true, methods: ['router.me', 'router.subscriptions.*']};
 const GONE = new Set(['pappai.not_found', 'pappai.lease_revoked']);
 export const permission = rule => `This APP, and every team above it that limits permissions, needs ${JSON.stringify(rule)}`;
 

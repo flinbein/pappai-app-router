@@ -33,7 +33,9 @@ To update, install the new version, run `setup.mjs` again and restart the APP. A
 | --- | --- |
 | `{"node": "AGENT_APP", "lease": true, "methods": "agent.**", "events": "agent.**"}` | each agent APP |
 | `{"node": "BOT_APP", "events": "telegram.message.*"}` | the events of the rules |
-| `{"node": "BOT_APP", "methods": "telegram.message.send"}` | what the agents do: a lease never gives more than the router has |
+| `{"node": "BOT_APP", "discover": true, "methods": "telegram.message.send"}` | what the agents do: a lease never gives more than the router has |
+
+**Keep `discover` here and in `lease.rpc`.** Without it the agent cannot read the help of the methods and guesses their input.
 
 The router also needs the folders that it lends, opened or as file keys of its own. `router.status` and the answer of `router.config.set` name the missing permissions.
 
@@ -49,7 +51,7 @@ pappai call ROUTER_APP router.config.set @router.json
     "codex": {
       "node": "AGENT_APP",
       "lease": {
-        "rpc": [{"node": "BOT_APP", "methods": {"telegram.message.send": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}}}}],
+        "rpc": [{"node": "BOT_APP", "discover": true, "methods": {"telegram.message.send": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}}}}],
         "files": {"open": [{"origin": "..", "key": "project", "action": "open"}]},
         "exec": true
       }

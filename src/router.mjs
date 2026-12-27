@@ -89,10 +89,18 @@ export function createRouter({runtime, self, config, store, log = m => console.e
     const warnings = [], checks = [];
     const need = (field, rule, check) => checks.push(check.catch(() => false).then(ok => { if (!ok) warnings.push({field, code: 'permission_denied', hint: permission(rule)}); }));
     const call = async (node, method) => await runtime.check({type: 'call', node, method}, {mode: 'withoutData'}) !== 'denied';
+    // An agent that sees no help guesses the input of a method.
+    const readable = async (rpc, node, field) => {
+      if (node === '.') return;
+      const lent = rpc.some(r => r?.discover && !r.deny && (r.node === true || nodesOf(r.node).some(n => n === node || n.includes('/'))));
+      if (!lent) warnings.push({field, code: 'help_hidden', hint: `The agent cannot read the help of ${node}: add "discover": true to this rule`});
+      else if (!await runtime.check({type: 'help', node}).catch(() => false)) warnings.push({field, code: 'help_hidden', hint: `The agent cannot read the help of ${node}. ${permission({node, discover: true})}`});
+    };
     for (const [name, {node, lease}] of Object.entries(c.apps)) {
       need(`/apps/${name}`, {node, lease: true, methods: 'agent.**', events: 'agent.**'}, Promise.all([runtime.check({type: 'lease', node}), call(node, 'agent.session.send'), mayReceive(node, 'agent.session.turn')]).then(all => all.every(Boolean)));
       (lease?.rpc ?? []).forEach((rule, i) => {
         const methods = rule?.deny ? [] : plainNames(rule?.methods);
+        if (methods.length) for (const n of nodesOf(rule?.node)) checks.push(readable(lease.rpc, n, `/apps/${name}/lease/rpc/${i}`));
         for (const n of nodesOf(rule?.node)) if (methods.length) need(`/apps/${name}/lease/rpc/${i}`, {node: n, methods: methods.length === 1 ? methods[0] : methods}, Promise.all(methods.map(m => call(n === '.' ? self : n, m))).then(all => all.every(Boolean)));
       });
     }

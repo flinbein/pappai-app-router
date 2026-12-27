@@ -125,7 +125,7 @@ An agent can subscribe its own session to more events with `router.subscriptions
 
 ## What can get lost
 
-- Events that come while the APP is stopped or restarts on command. Once the router has got an event, it is stored and survives a crash.
+- Events that come while the APP is stopped or restarts on command, and after a crash those that pappai sends before it notices the end of the process. That is usually a few milliseconds, on a busy disk it can be seconds. Once the router has got an event, it is stored and survives a crash.
 - An event of a subscription that an agent made is stored only after its permission check, a moment after it came.
 - An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or whose session was deleted, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
 - While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.

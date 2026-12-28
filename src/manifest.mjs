@@ -22,7 +22,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
   "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d", "renewFrom": 0.5}},
   "rules": [{
     "id": "message", "node": "BOT_APP",
-    "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}}}}},
+    "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}, "required": ["outgoing"]}}, "required": ["chatId", "message"]}},
     "key": "tg:{{data.chatId}}", "reason": "A Telegram message. Reply with BOT_APP telegram.message.send({chatId, text})."
   }]
 }}

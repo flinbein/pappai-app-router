@@ -14,15 +14,20 @@ const count = n => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 function linesOf(item, nameOf) {
   if (item.kind === 'tool') {
     const files = item.files?.length ? ` ${item.files.map(f => f.path).join(', ')}` : '', failed = item.status === 'failed';
-    return [{text: `⚙ ${clean(item.name + files)}${failed ? '  failed' : item.status === 'inProgress' ? '  …' : ''}`, fg: failed ? theme.err : theme.faint}];
+    return [{text: `› ${clean(item.name + files)}${failed ? '  failed' : item.status === 'inProgress' ? '  …' : ''}`, fg: failed ? theme.err : theme.faint}];
   }
   if (item.kind === 'action') return [{text: item.name === 'compact' ? '— the context was compacted —' : `— ${clean(item.name)} —`, fg: theme.faint}];
   const text = cut(cleanText(item.text ?? '').trim(), LONGEST);
   if (item.role !== 'user') return [{text, fg: item.final ? theme.text : theme.dim}];
   let sent;
   try { sent = JSON.parse(item.text); } catch { /* written by a person */ }
-  if (!Array.isArray(sent?.events)) return [{text: `▸ ${text || '(an attachment)'}`, fg: theme.accent}];
-  return sent.events.flatMap(e => [{text: `◇ ${clean(e.event)} from ${nameOf(e.from) || clean(e.from)}`, fg: theme.accent}, {text: `  ${cut(clean(JSON.stringify(e.data) ?? ''), 300)}`, fg: theme.dim}]);
+  const events = sent?.events ?? [], fits = typeof sent === 'object' && sent !== null && ('events' in sent || 'handoff' in sent) && Array.isArray(events) && events.every(e => typeof e?.event === 'string');
+  if (!fits) return [{text: `▸ ${text || '(an attachment)'}`, fg: theme.accent}];
+  return [
+    ...(typeof sent.handoff === 'string' ? [{text: '◇ The summary of the earlier session', fg: theme.accent}, {text: cut(cleanText(sent.handoff).trim(), LONGEST), fg: theme.dim}] : sent.handoff === null ? [{text: '◇ The earlier history is lost', fg: theme.warn}] : []),
+    ...(sent.notice ? [{text: `◇ Notice: ${clean(Object.entries(sent.notice).map(([k, v]) => `${k} ${v}`).join(', '))}`, fg: theme.warn}] : []),
+    ...events.flatMap(e => [{text: `◇ ${clean(e.event)} from ${nameOf(e.from) || clean(e.from)}`, fg: theme.accent}, {text: `  ${cut(clean(JSON.stringify(e.data) ?? ''), 300)}`, fg: theme.dim}]),
+  ];
 }
 
 export function sessionPages(app) {

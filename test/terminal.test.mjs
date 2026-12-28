@@ -65,7 +65,7 @@ test('the chat of a key goes on by itself, and a message is written to it', asyn
   assert.match(f, /◇ msg\.new from Telegram/);
   assert.match(f, /hey  there/);
   assert.doesNotMatch(f, /\x1b|\u202e/);
-  assert.match(f, /⚙ exec_command/);
+  assert.match(f, /› exec_command/);
   assert.match(f, /codex · working/);
   w.r.agent.sessions.get('S1').items.push(say('4', 'The second answer'));
   await w.until(/The second answer/);
@@ -79,6 +79,20 @@ test('the chat of a key goes on by itself, and a message is written to it', asyn
   assert.equal(w.r.agent.named('interrupt').length, 1);
   await w.press('chat:back');
   assert.match(await w.until(/New chat/), /tg:5/);
+});
+
+test('what the router adds to a message is shown as text', async t => {
+  const w = await world(t, {before: async r => {
+    await r.message(5);
+    const from = (id, message) => say(id, JSON.stringify(message), {role: 'user'});
+    r.agent.sessions.get('S1').items = [from('1', {handoff: 'Goal: tea\nLeft: milk'}), from('2', {handoff: null, notice: {size: '52MB', limit: '100MB'}, events: [{from: 'BOT', event: 'msg.new', data: {}}]}), from('3', {events: [null]})];
+  }});
+  await w.until(/tg:5/);
+  await w.click('tg:5');
+  const f = await w.until(/Goal: tea/);
+  assert.match(f, /The summary of the earlier session[^]*Goal: tea *\n[^]*Left: milk/);
+  assert.match(f, /The earlier history is lost[^]*Notice: size 52MB, limit 100MB[^]*msg\.new from Telegram/);
+  assert.match(f, /▸ \{"events":\[null\]\}/);
 });
 
 test('a long history opens at its end and is read on in pages', async t => {

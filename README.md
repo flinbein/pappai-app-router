@@ -74,7 +74,7 @@ pappai call ROUTER_APP router.config.set @router.json
     "codex": {
       "node": "AGENT_APP",
       "lease": {
-        "rpc": [{"node": "BOT_APP", "methods": {"telegram.message.send": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}}}}],
+        "rpc": [{"node": "BOT_APP", "methods": {"telegram.message.send": {"properties": {"chatId": {"enum": ["CHAT_ID"]}}, "required": ["chatId"]}}}],
         "files": {"open": [{"origin": "..", "key": "project", "action": "open"}]},
         "exec": true
       }

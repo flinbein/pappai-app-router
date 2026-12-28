@@ -118,9 +118,9 @@ export function createRouter({runtime, self, config, store, log = m => console.e
 
   async function describe(r) {
     const state = r.session ? await runtime.call(nodeOf(r.app), 'agent.session.get', {session: r.session}).catch(() => ({})) : {};
-    const problem = workers.get(r.key)?.problem;
+    const {problem, renewing} = workers.get(r.key) ?? {};
     return {key: r.key, app: r.app, session: r.session, turn: r.turn, ...(state.usage ? {usage: state.usage} : {}), ...(state.size !== undefined ? {size: state.size} : {}),
-      ...(state.updatedAt !== undefined ? {updatedAt: state.updatedAt} : {}), queued: store.count(r.key), ...(r.dropped ? {dropped: r.dropped} : {}), ...(problem ? {problem} : {})};
+      ...(state.updatedAt !== undefined ? {updatedAt: state.updatedAt} : {}), ...(r.session && r.createdAt ? {createdAt: r.createdAt} : {}), ...(r.lost ? {lost: true} : {}), ...(renewing ? {renewing} : {}), queued: store.count(r.key), ...(r.dropped ? {dropped: r.dropped} : {}), ...(problem ? {problem} : {})};
   }
 
   /** The key of the agent that calls. Its lease is known to the controller; the holder of the lease named the session. */
@@ -143,6 +143,11 @@ export function createRouter({runtime, self, config, store, log = m => console.e
     if (!ready) throw new MethodError('session_not_ready', 'This session still reads the summary of the earlier one');
     worker(key).ask(want);
     return {when: 'after this turn'};
+  };
+  const dropSubscription = async (key, id, missing) => {
+    if (!store.deleteSubscription(key, id)) throw new MethodError('subscription_not_found', missing);
+    await subscribe();
+    return {};
   };
   const publicSubscription = ({id, node, events, reason, track}) => ({id, node, events, ...(reason !== null ? {reason} : {}), ...(track ? {track} : {})});
 
@@ -175,6 +180,22 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       return {sessions: await Promise.all(page.rows.map(describe)), ...(page.cursor ? {cursor: page.cursor} : {})};
     },
     'router.sessions.get': async ({key}) => { const r = row(key); return {...await describe(r), chat: r.chat, subscriptions: store.subscriptions(key).map(publicSubscription)}; },
+    'router.sessions.history': async ({key, ...page}) => {
+      const {app, session} = row(key);
+      if (!session) return {session, items: [], turns: {}, before: null, after: null};
+      return {session, ...await runtime.call(nodeOf(app), 'agent.session.history', {session, ...page})};
+    },
+    'router.sessions.interrupt': async ({key}) => {
+      const {app, session, turn} = row(key);
+      if (!turn) return {interrupted: false};
+      await runtime.call(nodeOf(app), 'agent.session.interrupt', {session});
+      return {interrupted: true};
+    },
+    'router.sessions.subscriptions.list': page => {
+      const {rows, cursor} = store.subscriptionPage(page);
+      return {subscriptions: rows.map(s => ({key: s.key, app: s.app, ...publicSubscription(s)})), ...(cursor ? {cursor} : {})};
+    },
+    'router.sessions.subscriptions.delete': input => exclusive(() => dropSubscription(input.key, input.id, 'No such subscription of this key')),
     'router.sessions.clear': ({key, handoff}) => command(key, w => w.clear({handoff})),
     'router.sessions.switch': ({key, app}) => {
       if (!Object.hasOwn(settings().apps, app)) throw new MethodError('app_not_found', 'No such entry in `apps`');
@@ -223,11 +244,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       await subscribe();
       return added;
     }),
-    'router.agent.subscriptions.delete': ({id}, ctx) => exclusive(async () => {
-      if (!store.deleteSubscription(caller(ctx).key, id)) throw new MethodError('subscription_not_found', 'No such subscription of this session');
-      await subscribe();
-      return {};
-    }),
+    'router.agent.subscriptions.delete': ({id}, ctx) => exclusive(() => dropSubscription(caller(ctx).key, id, 'No such subscription of this session')),
   };
 
   return {

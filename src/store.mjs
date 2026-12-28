@@ -147,6 +147,14 @@ export class Store {
 
   #subscription(r) { return {...r, node: JSON.parse(r.node), events: JSON.parse(r.events), track: parse(r.track)}; }
   subscriptions(key) { return (key === undefined ? this.#sql('SELECT * FROM subscriptions ORDER BY rowid').all() : this.#sql('SELECT * FROM subscriptions WHERE key = ? ORDER BY rowid').all(key)).map(r => this.#subscription(r)); }
+  /** One page of them in the order in which they were made, of all keys or of one: {rows: [{key, app, …}], cursor?}. */
+  subscriptionPage({key = null, cursor, limit = 50}) {
+    const after = cursor === undefined ? 0 : Number(cursor);
+    if (!Number.isSafeInteger(after) || after < 0) throw new MethodError('invalid_cursor', 'The cursor is not from this list');
+    const found = this.#sql('SELECT s.rowid AS n, s.*, k.app FROM subscriptions s JOIN keys k ON k.key = s.key WHERE s.rowid > ? AND (? IS NULL OR s.key = ?) ORDER BY s.rowid LIMIT ?').all(after, key, key, limit + 1);
+    const page = found.slice(0, limit);
+    return {rows: page.map(({n: _, ...r}) => this.#subscription(r)), ...(found.length > limit ? {cursor: String(page.at(-1).n)} : {})};
+  }
   addSubscription(key, {node, events, reason, track}) {
     const id = randomUUID();
     this.#sql('INSERT INTO subscriptions(id, key, node, events, reason, track) VALUES(?, ?, ?, ?, ?, ?)').run(id, key, JSON.stringify(node), JSON.stringify(events), reason ?? null, json(track));

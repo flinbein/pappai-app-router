@@ -5,9 +5,9 @@
   "repository": {"type": "git", "url": "git+https://github.com/flinbein/pappai-app-router.git"},
   "type": "module",
   "bin": {"pappai-app-router-setup": "bin/setup.mjs"},
-  "engines": {"node": ">=24.2.0"},
+  "engines": {"node": ">=26.4.0"},
   "files": ["bin/", "src/"],
   "publishConfig": {"access": "public"},
-  "dependencies": {"@flinbein/pappai-agent-kit": "^0.1.3"},
-  "scripts": {"test": "node --test --test-timeout=20000 \"test/*.test.mjs\""}
+  "dependencies": {"@flinbein/pappai-agent-kit": "^0.1.8", "@flinbein/pappai-tui": "^0.1.3"},
+  "scripts": {"test": "node --experimental-ffi --no-warnings --test --test-timeout=20000 \"test/*.test.mjs\""}
 }

@@ -31,6 +31,8 @@ export class KeyWorker {
   #ended = new Map(); #heard = () => {}; #stopWaiting = () => {};
   /** Why nothing goes on: {code, at}, or null. */
   problem = null;
+  /** Whether the key is moving to a new session that starts from a summary. */
+  renewing = false;
 
   /**
    * @param {{key: string, store: import('./store.mjs').Store, config: () => object, changed: (change: string, data: object) => void, log: (message: string) => void,
@@ -356,7 +358,8 @@ export class KeyWorker {
     const stop = Promise.withResolvers(), late = setTimeout(() => stop.reject(new MethodError('handoff_timeout', 'The handoff took too long')), HANDOFF_MS);
     stop.promise.catch(() => {});
     this.#stopWaiting = e => { stop.reject(e); this.#heard(); };
-    try { await this.#moveTo(row, app, dropped, work => Promise.race([work, stop.promise])); } finally { clearTimeout(late); this.#stopWaiting = () => {}; stop.reject(closed()); }
+    this.renewing = true;
+    try { await this.#moveTo(row, app, dropped, work => Promise.race([work, stop.promise])); } finally { this.renewing = false; clearTimeout(late); this.#stopWaiting = () => {}; stop.reject(closed()); }
   }
   async #moveTo(row, app, dropped, race) {
     const {store} = this.#o;

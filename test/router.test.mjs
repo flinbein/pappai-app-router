@@ -231,3 +231,51 @@ test('commands of the owner change the subscriptions too', async t => {
   await w.message(5);
   assert.equal(w.agent.sessions.size, 1, 'the key can come back');
 });
+
+test('the owner reads the history of a key in pages', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  w.agent.sessions.get('S1').items = ['a', 'b', 'c'].map(id => ({id, kind: 'message', role: 'user', text: id}));
+  const last = await w.call('router.sessions.history', {key: 'tg:5', limit: 2});
+  assert.deepEqual([last.session, last.items.map(i => i.id), last.before], ['S1', ['b', 'c'], '1']);
+  assert.deepEqual((await w.call('router.sessions.history', {key: 'tg:5', from: last.before})).items.map(i => i.id), ['a']);
+  await assert.rejects(w.call('router.sessions.history', {key: 'no'}), {code: 'key_not_found'});
+  w.store.bind('empty', {app: 'codex', chat: {}});
+  assert.deepEqual(await w.call('router.sessions.history', {key: 'empty'}), {session: null, items: [], turns: {}, before: null, after: null});
+});
+
+test('the owner interrupts a turn, and its events do not come again', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  assert.deepEqual(await w.call('router.sessions.interrupt', {key: 'tg:5'}), {interrupted: true});
+  await flush();
+  const s = await w.call('router.sessions.get', {key: 'tg:5'});
+  assert.deepEqual([s.turn, s.queued, w.agent.inputs().length], [null, 0, 1]);
+  assert.deepEqual(await w.call('router.sessions.interrupt', {key: 'tg:5'}), {interrupted: false});
+  await assert.rejects(w.call('router.sessions.interrupt', {key: 'no'}), {code: 'key_not_found'});
+});
+
+test('the owner lists the subscriptions of agents and deletes one', async t => {
+  const w = await setup(t);
+  for (const chat of [5, 6]) await w.message(chat);
+  await w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'daily', reason: 'digest'}, w.as('S1'));
+  for (const events of ['weekly', 'hourly']) await w.call('router.agent.subscriptions.add', {node: 'CRON', events}, w.as(w.store.key('tg:6').session));
+  const page = await w.call('router.sessions.subscriptions.list', {limit: 2});
+  assert.deepEqual(page.subscriptions.map(({key, app, node, events, reason}) => ({key, app, node, events, reason})), [
+    {key: 'tg:5', app: 'codex', node: 'CRON', events: 'daily', reason: 'digest'}, {key: 'tg:6', app: 'codex', node: 'CRON', events: 'weekly', reason: undefined}]);
+  assert.deepEqual((await w.call('router.sessions.subscriptions.list', {cursor: page.cursor})).subscriptions.map(s => s.events), ['hourly']);
+  const {subscriptions: [one]} = await w.call('router.sessions.subscriptions.list', {key: 'tg:5'});
+  await assert.rejects(w.call('router.sessions.subscriptions.delete', {key: 'tg:6', id: one.id}), {code: 'subscription_not_found'});
+  assert.deepEqual(await w.call('router.sessions.subscriptions.delete', {key: 'tg:5', id: one.id}), {});
+  assert.deepEqual([(await w.call('router.sessions.subscriptions.list', {key: 'tg:5'})).subscriptions, w.subscribed.at(-1).includes(`sub:${one.id}`)], [[], false]);
+  await assert.rejects(w.call('router.sessions.subscriptions.list', {cursor: 'x'}), {code: 'invalid_cursor'});
+});
+
+test('a key tells the age of its session and that its history is lost', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  const [s] = (await w.call('router.sessions.list')).sessions;
+  assert.deepEqual([typeof s.createdAt, 'lost' in s, 'renewing' in s], ['number', false, false]);
+  w.event('agent.sessions.changed', 'PROFILE', {session: 'S1', change: 'deleted'}, ['app:codex']);
+  assert.equal((await w.call('router.sessions.get', {key: 'tg:5'})).lost, true);
+});

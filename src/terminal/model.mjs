@@ -24,13 +24,18 @@ function meanings(word) {
   if (Object.hasOwn(WORDS, word)) return [word, WORDS[word]];
   return String(Number(word)) === word && Number.isFinite(Number(word)) ? [word, Number(word)] : [word];
 }
-/** Values with commas between them; one in quotes is a text, also with a comma in it. Null when the quotes are wrong. */
-export function parseValues(text) {
+/**
+ * Values with commas between them; one in quotes is a text, also with a comma in it. Null when the quotes are wrong.
+ * was: what the text began as. Its values keep their types, and a new one takes them where it can.
+ */
+export function parseValues(text, was = []) {
+  if (was.length && text === showValues(was)) return was;
+  const types = new Set(was.map(v => typeof v));
   const values = [];
   for (let rest = text.trim(); rest;) {
     const quoted = /^"(?:[^"\\]|\\.)*"/.exec(rest)?.[0], word = quoted ?? /^[^,]*/.exec(rest)[0], after = rest.slice(word.length).trimStart();
     if (after && !after.startsWith(',')) return null;
-    if (quoted) { try { values.push(JSON.parse(quoted)); } catch { return null; } } else if (word.trim()) values.push(...meanings(word.trim()));
+    if (quoted) { try { values.push(JSON.parse(quoted)); } catch { return null; } } else if (word.trim()) { const all = meanings(word.trim()), fit = all.filter(v => types.has(typeof v)); values.push(...(fit.length ? fit : all)); }
     rest = after.slice(1).trim();
   }
   return values.filter((v, i) => values.indexOf(v) === i);
@@ -39,7 +44,7 @@ const showValue = v => typeof v === 'string' && (v === '' || /^\s|\s$|[,\n]|^"/.
 const showValues = values => [...new Set(values.map(showValue))].join(', ');
 
 /**
- * A schema as conditions, or null when it says anything else. loose: it lets data through that has no such field, which
+ * A schema as conditions {path, values: the text, was: the values in the schema}, or null when it says anything else. loose: it lets data through that has no such field, which
  * conditions never do.
  */
 export function readConditions(schema) {
@@ -49,7 +54,7 @@ export function readConditions(schema) {
     if (only(s, ['const', 'enum']) && Object.keys(s).length === 1) {
       const values = 'const' in s ? [s.const] : s.enum;
       if (!path.length || !Array.isArray(values) || !values.length || !values.every(isScalar)) return false;
-      conditions.push({path: path.join('.'), values: showValues(values)});
+      conditions.push({path: path.join('.'), values: showValues(values), was: values});
       return true;
     }
     if (!only(s, ['type', 'properties', 'required']) || 'type' in s && s.type !== 'object' || !isObject(s.properties ?? {})) return false;
@@ -61,8 +66,8 @@ export function readConditions(schema) {
 }
 export function writeConditions(conditions, wrong = () => {}) {
   const root = {properties: {}, required: []};
-  conditions.forEach(({path, values}, i) => {
-    const list = parseValues(values), names = path.trim().split('.');
+  conditions.forEach(({path, values, was}, i) => {
+    const list = parseValues(values, was), names = path.trim().split('.');
     if (names.some(n => !n)) { wrong(`${i}:path`, 'Name the field, such as message.sender.id'); return; }
     if (!list?.length) { wrong(`${i}:values`, list ? 'Give the value that the field must have' : 'Put a comma between the values, and " around one that has a comma in it'); return; }
     let at = root;
@@ -158,6 +163,8 @@ export const rotate = {
 };
 const flag = {read: v => v === undefined ? '' : v ? 'yes' : 'no', write: v => v === 'yes'};
 const WORDY = ['app', 'model', 'effort', 'cwd'];
+/** Programs of the agent: '' none, 'network' with the network of the router, 'offline' without. */
+const exec = {read: raw => !raw ? '' : raw.network === false ? 'offline' : 'network', write: f => f === 'offline' ? {network: false} : true};
 /** The settings of a new session. */
 export const chat = {
   read: (raw = {}) => ({...Object.fromEntries([...WORDY, 'instructions'].map(k => [k, raw[k] ?? ''])), skills: (raw.skills ?? []).join('\n'),
@@ -178,7 +185,7 @@ const track = {
 // ---- Entries
 
 export const toApp = (name, raw, uid = `app:${name}`) => ({uid, stored: name, raw, name: name ?? '', node: raw.node ?? '', rpc: (raw.lease?.rpc ?? []).map(r => hold(access, r)),
-  files: hold(files, raw.lease?.files), exec: !!raw.lease?.exec, rotate: hold(rotate, raw.rotate)});
+  files: hold(files, raw.lease?.files), exec: exec.read(raw.lease?.exec), rotate: hold(rotate, raw.rotate)});
 export const toRule = (raw, uid = `rule:${raw.id}`) => ({uid, raw, id: raw.id ?? '', node: hold(nodes, raw.node), events: hold(names, raw.events), key: raw.key ?? '', reason: raw.reason ?? '',
   track: hold(track, raw.track), batch: raw.batch?.key ?? '', chat: hold(chat, raw.chat)});
 export const newAccess = () => ({raw: null, f: access.read({node: ''})});
@@ -190,15 +197,15 @@ function fromApp(a, wrong) {
   if (!a.node.trim()) wrong('node', 'Choose the APP of an agent');
   if (a.exec && opened === undefined) wrong('exec', 'Programs need at least one folder');
   const {rpc: _, files: __, exec: ___, ...rest} = was;
-  const lease = {...rest, ...(rpc.length || was.rpc ? {rpc} : {}), ...(opened !== undefined ? {files: opened} : {}), ...(a.exec ? {exec: was.exec || true} : {})};
+  const lease = {...rest, ...(rpc.length || was.rpc ? {rpc} : {}), ...(opened !== undefined ? {files: opened} : {}), ...(a.exec ? {exec: a.exec === exec.read(was.exec) ? was.exec : exec.write(a.exec)} : {})};
   const {node: _n, lease: _l, rotate: _r, ...more} = a.raw;
   return {node: a.node.trim(), ...(Object.keys(lease).length || a.raw.lease ? {lease} : {}), ...(limits !== undefined ? {rotate: limits} : {}), ...more};
 }
 function fromRule(r, wrong) {
-  if (same(r, toRule(r.raw, r.uid))) return r.raw;
+  if (r.raw.id !== undefined && same(r, toRule(r.raw, r.uid))) return r.raw;
   const node = release(nodes, r.node), events = release(names, r.events, (k, message) => wrong(`events:${k}`, message)), session = release(chat, r.chat), what = release(track, r.track);
   if (!r.id.trim()) wrong('id', 'Give the rule a name');
-  if (!node.length) wrong('node', 'Choose where the events come from');
+  if (!node?.length) wrong('node', 'Choose where the events come from');
   if (events === undefined && r.events.f.json === null) wrong('events:add', 'Name at least one event');
   if (!r.key.trim()) wrong('key', 'Give a template, such as tg:{{data.chatId}}');
   const {id: _, node: __, events: _e, key: _k, reason: _r, track: _t, batch: _b, chat: _c, ...more} = r.raw;

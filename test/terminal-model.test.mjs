@@ -28,16 +28,20 @@ test('a configuration comes back as it was, also beside a change', () => {
   rule(d, 'four').key = 'K'; expected.rules[3].key = 'K';
   rule(d, 'five').key = 'K'; expected.rules[4].key = 'K';
   d.chat.f.model = 'm'; expected.defaults.model = 'm';
+  Object.assign(app(d, 'claude'), {exec: 'offline'}); expected.apps.claude.lease.exec = {network: false};
   assert.deepEqual(fromDraft(d), {config: expected, problems: []});
 });
 
 test('conditions stand for a schema that wants its fields', () => {
-  assert.deepEqual(readConditions(strict), {conditions: [{path: 'chatId', values: CHAT}, {path: 'message.outgoing', values: 'false'}], loose: false});
+  assert.deepEqual(readConditions(strict), {conditions: [{path: 'chatId', values: CHAT, was: [CHAT]}, {path: 'message.outgoing', values: 'false', was: [false]}], loose: false});
   // What is a text in one APP is a number in another.
   assert.deepEqual(writeConditions([{path: 'chatId', values: '5, abc'}, {path: 'message.outgoing', values: 'false'}, {path: 'message.sender.id', values: '"7"'}]), {
     properties: {chatId: {enum: ['5', 5, 'abc']}, message: {properties: {outgoing: {enum: ['false', false]}, sender: {properties: {id: {const: '7'}}, required: ['id']}}, required: ['outgoing', 'sender']}}, required: ['chatId', 'message']});
+  // What the schema had keeps its type, and what is added takes it.
+  const [number] = readConditions({properties: {n: {const: 5}}, required: ['n']}).conditions;
+  assert.deepEqual([number.values, '5, 6', 'x'].map(values => writeConditions([{...number, values}]).properties.n), [{const: 5}, {enum: [5, 6]}, {const: 'x'}]);
   const back = readConditions(writeConditions([{path: 'a.b', values: '5, x, "a, b"'}]));
-  assert.deepEqual(back.conditions, [{path: 'a.b', values: '5, x, "a, b"'}]);
+  assert.deepEqual(back.conditions, [{path: 'a.b', values: '5, x, "a, b"', was: ['5', 5, 'x', 'a, b']}]);
   assert.equal(readConditions({properties: {chatId: {const: 1}}}).loose, true);
   for (const odd of [{properties: {a: {minimum: 1}}}, {properties: {a: {const: {}}}}, {required: ['a']}, {additionalProperties: false}, {properties: {a: {enum: []}}}, {const: 1}, true, null, {properties: {'a.b': {const: 1}}, required: ['a.b']}, {properties: {a: {properties: {}}}, required: ['a']}])
     assert.equal(readConditions(odd), null, JSON.stringify(odd));
@@ -55,7 +59,7 @@ test('a schema that lets missing fields through stays JSON', () => {
 
 test('new entries make a configuration', () => {
   const d = toDraft({});
-  const a = {...toApp(null, {}, 'new1'), name: 'codex', node: 'PROFILE', exec: true}, access = newAccess();
+  const a = {...toApp(null, {}, 'new1'), name: 'codex', node: 'PROFILE', exec: 'network'}, access = newAccess();
   Object.assign(access.f, {node: 'BOT'});
   access.f.methods.list.push({name: 'msg.send', json: null, conditions: []}, {name: 'msg.edit', json: null, conditions: []});
   a.rpc.push(access);
@@ -76,7 +80,7 @@ test('what no configuration can say is a problem of its field', () => {
   const keys = change => { const d = toDraft(CONFIG); change(d); return fromDraft(d).problems.map(p => [p.page, p.key]); };
   const one = 'rule:one', codex = 'app:codex';
   assert.deepEqual(keys(d => { d.apps.push(toApp(null, {}, 'n')); }), [['agents', 'n:name'], ['agents', 'n:node']]);
-  assert.deepEqual(keys(d => { d.apps.push({...toApp(null, {node: 'N'}, 'n'), name: 'codex', exec: true}); }), [['agents', 'n:name'], ['agents', 'n:exec']]);
+  assert.deepEqual(keys(d => { d.apps.push({...toApp(null, {node: 'N'}, 'n'), name: 'codex', exec: 'network'}); }), [['agents', 'n:name'], ['agents', 'n:exec']]);
   assert.deepEqual(keys(d => { app(d, 'codex').rpc[2].f.json = '{'; app(d, 'codex').rpc.push(newAccess()); app(d, 'codex').rotate.f.renewFrom = '100'; }), [['agents', `${codex}:rpc:2:json`], ['agents', `${codex}:rpc:3:node`], ['agents', `${codex}:rotate:renewFrom`]]);
   assert.deepEqual(keys(d => { d.rules.push(toRule({}, 'n')); }), ['id', 'node', 'events:add', 'key'].map(k => ['rules', `n:${k}`]));
   assert.deepEqual(keys(d => { rule(d, 'two').id = 'one'; }), [['rules', 'rule:two:id']]);

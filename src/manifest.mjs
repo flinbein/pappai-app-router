@@ -14,7 +14,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 
 ## Configure
 
-\`router.config.set\` replaces the configuration and answers with \`warnings\`:
+\`router.terminal\` is a terminal for people: sessions, agents, rules and settings. Whoever may call it may do everything in it. \`router.config.set\` replaces the configuration and answers with \`warnings\`:
 
 \`\`\`json
 {"config": {
@@ -59,9 +59,14 @@ export function manifest(root, node) {
   const method = (description, properties, required, extra = {}) => ({type: 'method', handler: 'main', description, ...extra, schema: {input: object(properties, required)}});
   const read = {readOnly: true}, long = {timeoutMs: null};
   return {
-    handlers: {main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
+    handlers: {
+      main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256},
+      // Works through the methods of the APP.
+      terminal: {run: {command: node, args: ['--experimental-ffi', '--no-warnings', `${root}/src/terminal/main.mjs`]}, timeoutMs: null},
+    },
     features: {
       router: {type: 'document', description: 'How to lead events into sessions of agents, and the permissions it needs.', doc: DOC},
+      'router.terminal': {...method('Open the router in a terminal: the sessions, the agents, the rules and the settings.', {}, []), handler: 'terminal', streams: {terminal: 'required'}, timeoutMs: null},
       'router.status': method('Read the state of the agent APPs, the keys that wait and the missing permissions.', {}, [], read),
       'router.config.get': method('Read the configuration.', {}, [], read),
       'router.config.set': method('Replace the configuration; answers with warnings about missing permissions.', {

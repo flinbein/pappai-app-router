@@ -53,7 +53,7 @@ export function fakeAgent() {
           agent.onEvent({session: input.session, turn: s.turn, state: 'working'});
           return {turn: s.turn};
         case 'interrupt': if (s.turn) agent.end(input.session, 'interrupted'); return {};
-        case 'history': { const all = s.items ?? [], end = input.from === undefined ? all.length : Number(input.from), limit = input.limit ?? 50, start = Math.max(0, end - limit); return {items: all.slice(start, end), turns: {}, before: start ? String(start) : null, after: String(end)}; }
+        case 'history': { if (input.direction === 'forward') { const items = (s.items ?? []).slice(Number(input.from)); return {items, turns: {}, before: input.from, after: String((s.items ?? []).length)}; } const all = s.items ?? [], end = input.from === undefined ? all.length : Number(input.from), limit = input.limit ?? 50, start = Math.max(0, end - limit); return {items: all.slice(start, end), turns: {}, before: start ? String(start) : null, after: String(end)}; }
         case 'rename': return {};
         case 'delete': sessions.delete(input.session); return {};
         default: throw new Error(method);

@@ -16,7 +16,7 @@ process.on('unhandledRejection', e => console.error(`unhandled: ${e?.name} ${e?.
 const ready = Promise.withResolvers();
 ready.promise.catch(() => {});
 let router, store;
-const names = Object.entries(manifest('', '').features).filter(([, f]) => f.type === 'method').map(([name]) => name);
+const names = Object.entries(manifest('', '').features).filter(([, f]) => f.handler === 'main').map(([name]) => name);
 const runtime = createRuntime({
   methods: Object.fromEntries(names.map(name => [name, async (input, ctx) => { await ready.promise; return router.methods[name](input, ctx); }])),
   onEvent: event => void ready.promise.then(() => router.onEvent(event), () => {}),

@@ -52,4 +52,6 @@
 
 **A conflict of versions is settled by entries,** and in the settings by fields: an agent or a rule that only one side has changed is taken from that side. When both have, the user's stays and the form says so instead of saving it.
 
+**Planned: other editors for access and rules.** "APPs that the agent may use" and "Files and programs" edit permissions and access to files, and are inconvenient as they are. They are to become a shared editor that other forms can use too: first in the web panel, then a similar one in the terminal. The page Rules is to be improved later as well. Until then the present fields stay.
+
 **Nothing of an event is logged,** nor the message of an error, which may repeat it.

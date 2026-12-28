@@ -7,12 +7,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 const QUEUE_MAX = 1000, DELIVERIES_MAX = 3;
-const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt'];
+const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt', 'lost'];
 const parse = v => v === null ? null : JSON.parse(v);
 const json = v => v === undefined || v === null ? null : JSON.stringify(v);
 
-/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, nextApp: string | null, dropped: number}} Key
- *  next: a session of nextApp that is about to take the place of `session`; createdAt stays when the session goes */
+/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, nextApp: string | null, dropped: number, lost: 0 | 1}} Key
+ *  next: a session of nextApp that is about to take the place of `session`; createdAt stays when the session goes;
+ *  lost: an earlier session went with its history, and the agent does not know it yet */
 /** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, steer: boolean, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
  *  sending: no answer yet; sent: a part of the running turn; steer: only for the running turn, otherwise `absent` says what happens */
 
@@ -22,13 +23,15 @@ export class Store {
     mkdirSync(dirname(file), {recursive: true, mode: 0o700});
     this.#db = new DatabaseSync(file);
     this.#db.exec(`PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0, lost INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, steer INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS orphans(session TEXT PRIMARY KEY, node TEXT NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session); CREATE INDEX IF NOT EXISTS keys_by_next ON keys(next);
       CREATE INDEX IF NOT EXISTS keys_by_use ON keys(usedAt, key); CREATE INDEX IF NOT EXISTS subscriptions_by_key ON subscriptions(key);`);
+    // Files of 0.1.1 and earlier.
+    if (!this.#db.prepare('PRAGMA table_info(keys)').all().some(c => c.name === 'lost')) this.#db.exec('ALTER TABLE keys ADD COLUMN lost INTEGER NOT NULL DEFAULT 0');
   }
   #sql(text) { let s = this.#cache.get(text); if (!s) this.#cache.set(text, s = this.#db.prepare(text)); return s; }
 
@@ -57,7 +60,7 @@ export class Store {
   forgetSessions(app) {
     this.tx(() => {
       for (const {key} of this.byApp(app)) this.requeue(key);
-      this.#sql('UPDATE keys SET session = NULL, turn = NULL WHERE app = ?').run(app);
+      this.#sql('UPDATE keys SET lost = CASE WHEN session IS NULL THEN lost ELSE 1 END, session = NULL, turn = NULL WHERE app = ?').run(app);
       this.#sql('UPDATE keys SET next = NULL, nextApp = NULL WHERE nextApp = ?').run(app);
     });
   }

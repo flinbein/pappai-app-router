@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Store } from '../src/store.mjs';
 
@@ -23,7 +24,7 @@ test('keys, records, subscriptions and leases survive a restart', t => {
   a.setLease('codex', {node: 'PROFILE', lease: 'L'});
   a.close();
   const b = make();
-  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, nextApp: null, dropped: 0});
+  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, nextApp: null, dropped: 0, lost: 0});
   assert.deepEqual(b.pending('k', 10).map(r => r.body), [{n: 1}]);
   assert.deepEqual(b.subscriptions('k'), [{id, key: 'k', node: 'CRON', events: 'daily', reason: 'r', track: {absent: 'enqueue'}}]);
   assert.deepEqual(b.leases(), {codex: {node: 'PROFILE', lease: 'L', spec: {}, off: false}});
@@ -89,4 +90,16 @@ test('keys come in pages, the last used first', t => {
   assert.deepEqual(s.keys({limit: 2, cursor: first.cursor}).rows.map(r => r.key), ['a']);
   assert.throws(() => s.keys({cursor: 'x'}), {code: 'invalid_cursor'});
   assert.deepEqual(s.waiting(), [], 'only keys with records wait');
+});
+
+test('a file of an earlier version gets the new column', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'router-old-')), file = join(dir, 'r.sqlite'), old = new DatabaseSync(file);
+  old.exec("CREATE TABLE keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO keys(key, app, session) VALUES('k', 'codex', 'S')");
+  old.close();
+  new Store(file).close();
+  const s = new Store(file);
+  t.after(() => { s.close(); rmSync(dir, {recursive: true, force: true}); });
+  assert.deepEqual([s.key('k').session, s.key('k').lost], ['S', 0]);
+  s.bind('k', {lost: 1});
+  assert.equal(s.key('k').lost, 1);
 });

@@ -112,7 +112,7 @@ After a turn, a session above one of the limits in `defaults.rotate` (`maxTokens
 | --- | --- |
 | `router.sessions.list`, `router.sessions.get({key})` | the keys with their sessions, queues and problems |
 | `router.chat.send({key, text})` | write to the agent yourself; a new key gets a session |
-| `router.sessions.clear({key, handoff?})` | start anew, with a summary if you like |
+| `router.sessions.clear({key, handoff?})` | start anew: without `handoff` the history and the subscriptions of the agent go, with it a summary and the subscriptions stay |
 | `router.sessions.switch({key, app})` | go on with another agent APP |
 | `router.sessions.delete({key})` | delete the key with its session and queue |
 | `router.status` | the agent APPs, waiting keys and missing permissions |
@@ -121,11 +121,13 @@ A session that is no longer needed is deleted when its APP can be reached; until
 
 An agent can subscribe its own session to more events with `router.subscriptions.add`. It gets only events that its lease may receive, so add `events` to `lease.rpc` for that. These subscriptions stay when the session is replaced.
 
+When somebody deletes a session at its agent APP, the key stays with its waiting events and subscriptions, and the next event opens a new session. The turn that ran is over: its events are not sent again. With the first events the agent gets `"handoff": null`, which says that an earlier history is lost. To start anew on purpose, use `router.sessions.clear`.
+
 ## What can get lost
 
 - Events that come while the APP is stopped or restarts on command, and after a crash those that pappai sends before it notices the end of the process. That is usually a few milliseconds, on a busy disk it can be seconds. Once the router has got an event, it is stored and survives a crash.
 - An event of a subscription that an agent made is stored only after its permission check, a moment after it came.
-- An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or whose session was deleted, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
+- An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or was lost with the lease of its session, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
 - While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.
 
 The terminals `router.setup` and `router.console` are planned.

@@ -27,6 +27,8 @@
 
 **Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` leaves it and begins again from the old session. A command that deletes the key's session ends a rotation that is under way, and so do ten minutes.
 
+**A lost history is told once.** The mark `lost` of a key is set when its session goes without a summary: somebody deleted it, its lease is gone, or it was full and could not hand over. The next message with events carries `"handoff": null`; only when the agent has accepted that is the mark taken away. A text of the owner goes as it is, so it leaves the mark. `clear` removes it, because its caller wants to start from nothing. An agent APP interrupts the running turn before it deletes the session, so the router takes these events as done: whoever deletes a working session wants the work to stop.
+
 **Rules of the owner need no check against the lease,** subscriptions of agents do: `checkPermissions` with `as: LEASE` for every event, with its data.
 
 **The agent is known by its lease and its tag.** Only the agent APP can enter the lease and set the tag `session`, so the lease of an entry opens `router.me` and `router.subscriptions.*` for the agents of this entry alone.

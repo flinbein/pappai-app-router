@@ -75,7 +75,10 @@ async function world(t, {rotate} = {}) {
   must(await w.owner.req('subscriptions.add', {subscriptions: [{id: 'bot', node: bot}, {id: 'router', node: router}]}));
   let n = 0;
   const emit = (event, data) => own(bot, 'test.emit', {event, data});
-  return {...w, dir, own, must, bot, router, first, second, config, inputs, gate, emit,
+  // Sessions belong to who gave their lease, so their owner here is the router.
+  const agent = (node, name, input = {}) => new Promise((resolve, reject) => execFile('pappai', ['--as', router, 'call', node, `agent.session.${name}`, JSON.stringify(input)],
+    (e, out, err) => e ? reject(new Error(err || out)) : resolve(JSON.parse(out))));
+  return {...w, dir, own, must, agent, bot, router, first, second, config, inputs, gate, emit,
     say: (chatId, text) => emit('telegram.message.created', {chatId, message: {messageId: ++n, outgoing: false, text}}),
     replies: () => w.owner.out.filter(m => m.params?.name === 'telegram.message.created' && m.params.data.message.outgoing).map(m => m.params.data),
     state: async chatId => (await own(router, 'router.sessions.list')).sessions.find(s => s.key === `tg:${chatId}`),
@@ -165,12 +168,12 @@ test('a session is renewed and moved with its context', async t => {
   const old = await until('the first session', async () => (await w.state('1'))?.session);
   await until('a new session', async () => { const s = await w.state('1'); return s.session !== old && !s.turn; });
   assert.equal(w.inputs.filter(m => m.handoff === 'the summary').length, 1);
-  assert.equal((await w.own(w.first, 'agent.session.list')).sessions.length, 1, 'the old one is gone');
+  assert.equal((await w.agent(w.first, 'list')).sessions.length, 1, 'the old one is gone');
   await w.own(w.router, 'router.sessions.switch', {key: 'tg:1', app: 'second'});
   assert.equal((await w.idle('1')).app, 'second');
-  assert.deepEqual([(await w.own(w.first, 'agent.session.list')).sessions.length, (await w.own(w.second, 'agent.session.list')).sessions.length], [0, 1]);
+  assert.deepEqual([(await w.agent(w.first, 'list')).sessions.length, (await w.agent(w.second, 'list')).sessions.length], [0, 1]);
   await w.own(w.router, 'router.sessions.delete', {key: 'tg:1'});
-  assert.equal((await w.own(w.second, 'agent.session.list')).sessions.length, 0);
+  assert.equal((await w.agent(w.second, 'list')).sessions.length, 0);
 });
 
 test('a restart keeps the leases, and a lease that was deleted is made again', async t => {
@@ -203,4 +206,22 @@ test('the router adds little to the way of a message', async t => {
   times.sort((a, b) => a - b);
   t.diagnostic(`event to the request of the model, ms: median ${times[5]}, worst ${times[9]}`);
   assert.ok(times[5] < 400, `${times}`);
+});
+
+test('a session that somebody deleted at its agent is replaced, and the next one knows it', async t => {
+  const w = await world(t);
+  await w.say('1', 'one');
+  const {session} = await w.idle('1');
+  await w.agent(w.first, 'delete', {session});
+  await until('the key without a session', async () => !(await w.state('1')).session);
+  await w.say('1', 'hold');
+  await until('the next turn', () => w.seen().includes('hold'));
+  await w.agent(w.first, 'delete', {session: (await w.state('1')).session});
+  await until('the key without a session', async () => !(await w.state('1')).session);
+  await w.say('1', 'two');
+  await until('the message', () => w.seen().includes('two'));
+  await w.idle('1');
+  await w.say('1', 'three'); await until('the last message', () => w.seen().includes('three'));
+  assert.deepEqual(w.inputs.map(m => [m.events[0].data.message.text, m.handoff]), [['one', undefined], ['hold', null], ['two', null], ['three', undefined]], 'the turn that was stopped does not run again');
+  assert.equal((await w.agent(w.first, 'list')).sessions.length, 1);
 });

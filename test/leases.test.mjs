@@ -70,12 +70,13 @@ test('a lease that somebody deleted is made anew; its sessions are forgotten, th
   const {leases, nodes, store} = setup(t);
   await leases.apply(codex());
   store.bind('k', {app: 'codex', session: 'S', turn: 'T'});
+  store.bind('new', {app: 'codex'});
   store.enqueue({key: 'k', track: null, batch: null, source: 'BOT', absent: 'enqueue', body: {}});
   nodes.clear();
   nodes.set('other', {});
   await leases.apply(codex());
   assert.equal(leases.id('codex'), 'L2');
-  assert.deepEqual([store.key('k').session, store.key('k').turn, store.count('k')], [null, null, 1]);
+  assert.deepEqual([store.key('k').session, store.key('k').turn, store.key('k').lost, store.key('new').lost, store.count('k')], [null, null, 1, 0, 1]);
 });
 
 test('a missing permission is named, and the other entries still work', async t => {

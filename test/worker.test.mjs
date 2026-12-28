@@ -217,3 +217,61 @@ test('a batch is limited by its size, and halved when the provider refuses it', 
   for (const ms of [200, 1000, 2000]) await w.tick(ms);
   assert.deepEqual(w.sent().slice(from).map(b => b.length), [4, 2, 1]);
 });
+
+const marks = w => w.agent.inputs().map(i => { try { return JSON.parse(i).handoff; } catch { return i; } });
+const say = (w, text) => { w.store.enqueue({key: 'k', track: null, batch: null, source: 'router', absent: 'enqueue', body: {text}}); w.worker.wake(); };
+/** A key whose session was deleted by somebody after its first turn. */
+const deleted = async t => { const w = workerWorld(t); w.put(1); await w.tick(); w.agent.end('S1'); await w.tick(); w.agent.sessions.clear(); w.worker.gone('S1'); await w.tick(); return w; };
+
+test('the session after one that somebody deleted is told once that the history is lost', async t => {
+  const w = await deleted(t);
+  w.put(2); await w.tick();
+  w.agent.end(w.session()); w.put(3); await w.tick();
+  assert.deepEqual([marks(w), w.sent()], [[undefined, null, undefined], [[1], [2], [3]]]);
+});
+
+test('a lost history is told also when nobody told the router about it, and after a restart', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick(); w.agent.end('S1'); await w.tick();
+  w.agent.sessions.clear();
+  w.agent.fail('create', error('account_unavailable'));
+  w.put(2); await w.tick(); await w.tick(1000);
+  assert.equal(w.session(), null);
+  w.restart(); await w.tick();
+  assert.deepEqual([w.sent().at(-1), marks(w).at(-1)], [[2], null]);
+});
+
+test('a text of the owner goes as it is, and the next event tells about the lost history', async t => {
+  const w = await deleted(t);
+  say(w, 'Hi'); await w.tick();
+  w.agent.end(w.session()); w.put(2); await w.tick();
+  assert.deepEqual(marks(w), [undefined, 'Hi', null]);
+});
+
+test('a session that is deleted while it gets the message does not take the mark with it', async t => {
+  const w = await deleted(t);
+  w.agent.fail('send', () => { w.agent.sessions.clear(); w.worker.gone(w.session()); return {turn: 'T', started: true}; });
+  w.put(2); await w.tick();
+  w.put(3); await w.tick();
+  assert.equal(marks(w).at(-1), null);
+});
+
+test('a key that its owner clears starts from nothing', async t => {
+  const w = await deleted(t);
+  await Promise.all([w.worker.clear({}), w.tick()]);
+  w.put(2); await w.tick();
+  w.agent.end(w.session()); await w.tick();
+  await Promise.all([w.worker.clear({}), w.tick()]);
+  w.put(3); await w.tick();
+  assert.deepEqual(marks(w), [undefined, undefined, undefined]);
+});
+
+test('a summary takes the place of the mark', async t => {
+  const w = await deleted(t);
+  say(w, 'Hi'); await w.tick();
+  w.agent.end(w.session()); await w.tick();
+  const done = w.worker.clear({handoff: true}); await w.tick();
+  w.agent.end(w.store.key('k').next); await w.tick(); await done;
+  w.put(2); await w.tick();
+  assert.deepEqual(marks(w), [undefined, 'Hi', 'SUMMARY', undefined]);
+});

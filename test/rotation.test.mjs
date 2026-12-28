@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { due } from '../src/rotation.mjs';
+import { due, fullest, measure, shown } from '../src/rotation.mjs';
 import { error, workerWorld } from './fake-agent.mjs';
 
 const rotate = {maxTokens: 1000, maxSize: '1MB', maxAge: '1d'};
@@ -11,6 +11,12 @@ const endOf = async (w, session = w.session()) => { w.agent.end(session); await 
 test('when a session is due', () => {
   const at = (state, age = 0) => due({usage: {tokens: 0, window: 10_000}, size: 0, ...state}, 5, rotate, 5 + age);
   assert.deepEqual([at({}), at({usage: {tokens: 1000, window: 10_000}}), at({usage: {tokens: 801, window: 1000}}), at({usage: undefined}), at({size: 1e6}), at({}, 864e5)], [null, 'tokens', 'tokens', null, 'size', 'age']);
+});
+
+test('how full a session is, for people', () => {
+  const of = (state, age = 0) => shown(fullest(measure(state, 5, {maxTokens: 1000, maxSize: '100MB', maxAge: '7d'}, 5 + age)));
+  assert.deepEqual([of({usage: {tokens: 400, window: 1000}}), of({size: 52_400_000}), of({size: 1_250_000}), of({}, 4.6 * 864e5)],
+    [{tokens: 400, limit: 800}, {size: '52MB', limit: '100MB'}, {size: '1.2MB', limit: '100MB'}, {age: '4d', limit: '7d'}]);
 });
 
 test('a session that is due hands over at once, and events wait for the new one', async t => {
@@ -195,4 +201,129 @@ test('a cleared key does not renew its fresh session', async t => {
   w.put(2); await w.tick(1000); await w.tick();
   await endOf(w); await w.tick(5000);
   assert.equal(w.agent.named('handoff').length, 1);
+});
+
+// ---- What the agent is told and asks for
+
+const RENEW = {defaults: {rotate: {maxSize: '100MB', renewFrom: 0.5}}};
+/** The next event reaches the agent, and its turn ends. Returns the message. */
+const next = async (w, n) => { w.put(n); await w.tick(); const text = w.agent.inputs().at(-1); await endOf(w); return JSON.parse(text); };
+
+test('the next events say that a limit comes near, once and then once more at 90%', async t => {
+  const w = await used(t, RENEW);
+  w.agent.state.size = 52e6;
+  await endOf(w);
+  assert.equal(w.agent.inputs().length, 1, 'a notice starts no turn');
+  assert.deepEqual((await next(w, 2)).notice, {size: '52MB', limit: '100MB'});
+  assert.equal((await next(w, 3)).notice, undefined);
+  w.agent.state.size = 91e6;
+  await next(w, 4);
+  assert.deepEqual((await next(w, 5)).notice, {size: '91MB', limit: '100MB'});
+  assert.equal((await next(w, 6)).notice, undefined);
+  assert.equal(w.session(), 'S1');
+});
+
+test('without renewFrom nobody is told', async t => {
+  const w = await used(t, {defaults: {rotate: {maxSize: '100MB'}}});
+  w.agent.state.size = 95e6;
+  await endOf(w);
+  assert.equal((await next(w, 2)).notice, undefined);
+});
+
+test('a notice waits over a restart and for a message that can carry it', async t => {
+  const w = await used(t, RENEW);
+  w.agent.state.size = 52e6;
+  await endOf(w);
+  w.restart();
+  w.store.enqueue({key: 'k', track: null, batch: null, source: 'chat', absent: 'enqueue', steer: false, body: {text: 'by hand'}}); w.worker.wake();
+  await w.tick(); await endOf(w);
+  assert.equal(w.agent.inputs().at(-1), 'by hand');
+  assert.ok((await next(w, 2)).notice);
+});
+
+test('an agent that asks for a new session gets it after its turn, also over a restart', async t => {
+  const w = await used(t, RENEW);
+  w.store.addSubscription('k', sub);
+  w.worker.ask('renew');
+  await w.tick(0);
+  assert.equal(w.agent.named('handoff').length, 0, 'not during the turn');
+  w.restart();
+  await endOf(w);
+  const {next: made} = w.store.key('k');
+  assert.deepEqual([w.agent.named('handoff').length, made !== null], [1, true]);
+  await endOf(w, made); await w.tick();
+  const {session, want, warned} = w.store.key('k');
+  assert.deepEqual([session, want, warned, w.store.subscriptions('k').length], [made, null, 0, 1]);
+  await w.tick(60_000);
+  assert.equal(w.agent.named('handoff').length, 1);
+});
+
+test('a wish that cannot be met is given up', async t => {
+  const w = await used(t, RENEW);
+  w.worker.ask('renew');
+  w.agent.fail('handoff', error('agent.provider_error'), 3);
+  await endOf(w);
+  for (const ms of [1000, 2000, 5000, 60_000]) await w.tick(ms);
+  assert.deepEqual([w.agent.named('handoff').length, w.session(), w.store.key('k').want], [3, 'S1', null]);
+});
+
+test('an agent that asks for a compaction gets it after its turn, and no turn of its own follows', async t => {
+  const w = await used(t);
+  w.worker.ask('compact');
+  await w.tick(0);
+  assert.equal(w.agent.named('compact').length, 0, 'not during the turn');
+  w.agent.state.tokens = 900;
+  await endOf(w);
+  assert.deepEqual([w.agent.named('compact').length, w.agent.named('handoff').length, w.store.key('k').want], [1, 0, null], 'full of tokens: the compaction comes first');
+  w.put(2); await w.tick();
+  assert.equal(w.agent.inputs().length, 1, 'events wait for its end');
+  w.agent.state.tokens = 10;
+  await endOf(w); await w.tick();
+  assert.deepEqual([w.sent().at(-1), w.session()], [[2], 'S1']);
+  await endOf(w); await w.tick(60_000);
+  assert.deepEqual([w.agent.named('compact').length, w.agent.inputs().length], [1, 2]);
+});
+
+test('a compaction that does not help is followed by a new session, one that would not help is left out', async t => {
+  const w = await used(t);
+  w.worker.ask('compact');
+  w.agent.state.tokens = 900;
+  await endOf(w);
+  await endOf(w);
+  assert.deepEqual([w.agent.named('compact').length, w.agent.named('handoff').length], [1, 1]);
+  const big = await (async () => { t.mock.timers.reset(); return used(t); })();
+  big.worker.ask('compact');
+  big.agent.state.size = 60e6;
+  await endOf(big);
+  assert.deepEqual([big.agent.named('compact').length, big.agent.named('handoff').length], [0, 1]);
+});
+
+test('an agent APP without compaction stops nothing', async t => {
+  const w = await used(t);
+  w.worker.ask('compact');
+  w.agent.fail('compact', error('pappai.method_not_found'));
+  await endOf(w);
+  w.put(2); await w.tick();
+  assert.deepEqual([w.sent().at(-1), w.store.key('k').want, w.logs.some(l => l.includes('compacted'))], [[2], null, true]);
+});
+
+test('a compaction frees the notices of the next approach', async t => {
+  const w = await used(t, {defaults: {rotate: {renewFrom: 0.5}}});
+  w.agent.state.tokens = 500;
+  await endOf(w);
+  w.worker.ask('compact');
+  w.put(2); await w.tick(); await endOf(w);
+  w.agent.state.tokens = 10;
+  await endOf(w);
+  assert.equal(w.store.key('k').warned, 0);
+  w.agent.state.tokens = 500;
+  await next(w, 3);
+  assert.deepEqual((await next(w, 4)).notice, {tokens: 500, limit: 800});
+});
+
+test('a wish for a new session is stronger than one for a compaction', async t => {
+  const w = await used(t, RENEW);
+  w.worker.ask('renew'); w.worker.ask('compact');
+  await endOf(w);
+  assert.deepEqual([w.agent.named('compact').length, w.agent.named('handoff').length], [0, 1]);
 });

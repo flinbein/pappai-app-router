@@ -7,13 +7,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 const QUEUE_MAX = 1000, DELIVERIES_MAX = 3;
-const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt', 'lost'];
+const FIELDS = ['app', 'session', 'chat', 'turn', 'createdAt', 'next', 'nextApp', 'usedAt', 'lost', 'want', 'notice', 'warned'];
+const JSONS = new Set(['chat', 'notice']);
+// What later versions added: [table, column, type].
+const ADDED = [['keys', 'lost', 'INTEGER NOT NULL DEFAULT 0'], ['keys', 'want', 'TEXT'], ['keys', 'notice', 'TEXT'], ['keys', 'warned', 'INTEGER NOT NULL DEFAULT 0'], ['leases', 'own', "TEXT NOT NULL DEFAULT ''"]];
 const parse = v => v === null ? null : JSON.parse(v);
 const json = v => v === undefined || v === null ? null : JSON.stringify(v);
 
-/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, nextApp: string | null, dropped: number, lost: 0 | 1}} Key
+/** @typedef {{key: string, app: string, session: string | null, chat: object, turn: string | null, createdAt: number | null, next: string | null, nextApp: string | null, dropped: number, lost: 0 | 1, want: 'renew' | 'compact' | null, notice: object | null, warned: 0 | 1 | 2}} Key
  *  next: a session of nextApp that is about to take the place of `session`; createdAt stays when the session goes;
- *  lost: an earlier session went with its history, and the agent does not know it yet */
+ *  lost: an earlier session went with its history, and the agent does not know it yet;
+ *  want: what the agent asked for, to be done after its turn; notice: goes with the next events; warned: how many notices this session has got */
 /** @typedef {{id: number, key: string, track: string | null, batch: string | null, source: string, absent: string, steer: boolean, body: object, state: 'pending' | 'sending' | 'sent', turn: string | null}} Record
  *  sending: no answer yet; sent: a part of the running turn; steer: only for the running turn, otherwise `absent` says what happens */
 
@@ -23,15 +27,14 @@ export class Store {
     mkdirSync(dirname(file), {recursive: true, mode: 0o700});
     this.#db = new DatabaseSync(file);
     this.#db.exec(`PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0, lost INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, track TEXT, batch TEXT, source TEXT NOT NULL, absent TEXT NOT NULL, steer INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', turn TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, key TEXT NOT NULL, node TEXT NOT NULL, events TEXT NOT NULL, reason TEXT, track TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS orphans(session TEXT PRIMARY KEY, node TEXT NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS records_by_key ON records(key, state, id); CREATE INDEX IF NOT EXISTS keys_by_session ON keys(session); CREATE INDEX IF NOT EXISTS keys_by_next ON keys(next);
       CREATE INDEX IF NOT EXISTS keys_by_use ON keys(usedAt, key); CREATE INDEX IF NOT EXISTS subscriptions_by_key ON subscriptions(key);`);
-    // Files of 0.1.1 and earlier.
-    if (!this.#db.prepare('PRAGMA table_info(keys)').all().some(c => c.name === 'lost')) this.#db.exec('ALTER TABLE keys ADD COLUMN lost INTEGER NOT NULL DEFAULT 0');
+    for (const [table, column, type] of ADDED) if (!this.#db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
   #sql(text) { let s = this.#cache.get(text); if (!s) this.#cache.set(text, s = this.#db.prepare(text)); return s; }
 
@@ -44,7 +47,7 @@ export class Store {
 
   // ---- Keys
 
-  #key(r) { if (!r) return null; const {usedAt: _, ...row} = r; return {...row, chat: JSON.parse(row.chat)}; }
+  #key(r) { if (!r) return null; const {usedAt: _, ...row} = r; return {...row, chat: JSON.parse(row.chat), notice: parse(row.notice)}; }
   /** @returns {Key | null} */
   key(key) { return this.#key(this.#sql('SELECT * FROM keys WHERE key = ?').get(key)); }
   /** The key whose present or next session this is. */
@@ -52,7 +55,7 @@ export class Store {
   byApp(app) { return this.#sql('SELECT * FROM keys WHERE app = ? ORDER BY key').all(app).map(r => this.#key(r)); }
   /** Changes a key, or makes it; `app` is needed for a new one. */
   bind(key, patch) {
-    const values = Object.entries(patch).map(([k, v]) => { if (!FIELDS.includes(k)) throw new Error(`Unknown field of a key: ${k}`); return [k, k === 'chat' ? JSON.stringify(v) : v]; });
+    const values = Object.entries(patch).map(([k, v]) => { if (!FIELDS.includes(k)) throw new Error(`Unknown field of a key: ${k}`); return [k, JSONS.has(k) ? json(v) : v]; });
     if (!this.#sql('SELECT 1 FROM keys WHERE key = ?').get(key)) this.#sql('INSERT INTO keys(key, app) VALUES(?, ?)').run(key, patch.app);
     if (values.length) this.#sql(`UPDATE keys SET ${values.map(([k]) => `${k} = ?`)} WHERE key = ?`).run(...values.map(([, v]) => v), key);
   }
@@ -60,7 +63,7 @@ export class Store {
   forgetSessions(app) {
     this.tx(() => {
       for (const {key} of this.byApp(app)) this.requeue(key);
-      this.#sql('UPDATE keys SET lost = CASE WHEN session IS NULL THEN lost ELSE 1 END, session = NULL, turn = NULL WHERE app = ?').run(app);
+      this.#sql('UPDATE keys SET lost = CASE WHEN session IS NULL THEN lost ELSE 1 END, session = NULL, turn = NULL, want = NULL, notice = NULL, warned = 0 WHERE app = ?').run(app);
       this.#sql('UPDATE keys SET next = NULL, nextApp = NULL WHERE nextApp = ?').run(app);
     });
   }
@@ -138,7 +141,7 @@ export class Store {
     });
   }
   /** The keys that have something to do after a start. */
-  waiting() { return this.#sql('SELECT key FROM records UNION SELECT key FROM keys WHERE turn IS NOT NULL OR next IS NOT NULL').all().map(r => r.key); }
+  waiting() { return this.#sql('SELECT key FROM records UNION SELECT key FROM keys WHERE turn IS NOT NULL OR next IS NOT NULL OR want IS NOT NULL').all().map(r => r.key); }
 
   // ---- Subscriptions of agents
 
@@ -154,11 +157,11 @@ export class Store {
 
   // ---- Leases of the agent APPs
 
-  /** spec: what the lease was last given; off: the router itself has suspended it, because its entry is gone. */
-  leases() { return Object.fromEntries(this.#sql('SELECT * FROM leases').all().map(({app, node, lease, spec, off}) => [app, {node, lease, spec: JSON.parse(spec), off: !!off}])); }
+  /** spec: what the lease was last given; own: the rule of the router in it; off: the router itself has suspended it, because its entry is gone. */
+  leases() { return Object.fromEntries(this.#sql('SELECT * FROM leases').all().map(({app, node, lease, spec, own, off}) => [app, {node, lease, spec: JSON.parse(spec), own, off: !!off}])); }
   setLease(app, value) {
     if (value === null) this.#sql('DELETE FROM leases WHERE app = ?').run(app);
-    else this.#sql('INSERT OR REPLACE INTO leases(app, node, lease, spec, off) VALUES(?, ?, ?, ?, ?)').run(app, value.node, value.lease, JSON.stringify(value.spec ?? {}), value.off ? 1 : 0);
+    else this.#sql('INSERT OR REPLACE INTO leases(app, node, lease, spec, own, off) VALUES(?, ?, ?, ?, ?, ?)').run(app, value.node, value.lease, JSON.stringify(value.spec ?? {}), value.own ?? '', value.off ? 1 : 0);
   }
   close() { if (this.#db.isOpen) this.#db.close(); }
 }

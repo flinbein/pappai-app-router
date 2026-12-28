@@ -106,6 +106,12 @@ Without `track.key` the original is the last record of the session, so a new mes
 
 After a turn, a session above one of the limits in `defaults.rotate` (`maxTokens` 200000, never more than 80% of the model's window; `maxSize` `"50MB"`; `maxAge` `"7d"`) is replaced: it writes a summary, a new session reads it, and the old one is deleted. This takes a short turn of the agent. The summary is not stored by the router.
 
+An entry of `apps` may have a `rotate` of its own; what it leaves out comes from `defaults.rotate`.
+
+`renewFrom` lets the agent choose the moment. With `"rotate": {"maxSize": "100MB", "renewFrom": 0.5}` the next events after the first half of any limit carry `"notice": {"size": "52MB", "limit": "100MB"}` (or `tokens`, `age`), and once more from 90% on. The agent finishes its work and calls `router.agent.renew`; at the limit the router replaces the session anyway. Without `renewFrom` there are no notices, and the agent cannot renew its session.
+
+Tokens often run out before megabytes. For long sessions raise `maxTokens` too, and keep `maxSize` below `maxSessionSize` of the agent APP.
+
 ## Work with sessions
 
 | Method | |
@@ -119,7 +125,17 @@ After a turn, a session above one of the limits in `defaults.rotate` (`maxTokens
 
 A session that is no longer needed is deleted when its APP can be reached; until then `router.status` counts it as `undeleted`.
 
-An agent can subscribe its own session to more events with `router.subscriptions.add`. It gets only events that its lease may receive, so add `events` to `lease.rpc` for that. These subscriptions stay when the session is replaced.
+### What the agent can do
+
+The router opens these methods in every lease that it makes. They work only from its sessions:
+
+| Method | |
+| --- | --- |
+| `router.agent.me` | the key, rules and subscriptions, how full the context and the session are, and whether `renew` is possible |
+| `router.agent.subscriptions.add`, `list`, `delete` | more events for this session. It gets only events that its lease may receive, so add `events` to `lease.rpc`. Subscriptions stay when the session is replaced |
+| `router.agent.renew` | go on in a new session after this turn, see [Rotation](#rotation) |
+| `router.agent.compact` | replace the history in the context by a summary after this turn. The agent gets no turn afterwards until the next event. The agent APP needs `agent.session.compact` |
+
 
 When somebody deletes a session at its agent APP, the key stays with its waiting events and subscriptions, and the next event opens a new session. The turn that ran is over: its events are not sent again. With the first events the agent gets `"handoff": null`, which says that an earlier history is lost. To start anew on purpose, use `router.sessions.clear`.
 
@@ -130,7 +146,7 @@ When somebody deletes a session at its agent APP, the key stays with its waiting
 - An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or was lost with the lease of its session, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
 - While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.
 
-The terminals `router.setup` and `router.console` are planned.
+A terminal for all of this, `router.terminal`, is planned.
 
 ## Develop
 

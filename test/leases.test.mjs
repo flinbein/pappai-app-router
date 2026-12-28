@@ -6,7 +6,7 @@ import test from 'node:test';
 import { AppLeases } from '../src/leases.mjs';
 import { Store } from '../src/store.mjs';
 
-const OWN = {node: '.', methods: ['router.me', 'router.subscriptions.*']};
+const OWN = {node: '.', methods: 'router.agent.**'};
 const codex = (lease = {}) => ({codex: {node: 'PROFILE', lease}});
 
 /** pappai as far as leases go. */
@@ -98,4 +98,15 @@ test('the APP of an entry cannot change while sessions are bound to it', async t
   changes();
   await leases.apply(next);
   assert.deepEqual(changes().map(([node, m]) => [node, m]), [['L1', '$.node.delete'], ['ROUTER/+', '$.new.lease']]);
+});
+
+test('a lease of an earlier version gets the methods of this one', async t => {
+  const {leases, store, changes} = setup(t);
+  await leases.apply(codex({rpc: [{node: 'X', methods: true}]}));
+  store.setLease('codex', {...store.leases().codex, own: ''});
+  changes();
+  await leases.apply(codex({rpc: [{node: 'X', methods: true}]}));
+  assert.deepEqual(changes(), [['L1', '$.permissions.set', {permissions: [{node: 'X', methods: true}, OWN]}]]);
+  await leases.apply(codex({rpc: [{node: 'X', methods: true}]}));
+  assert.deepEqual(changes(), []);
 });

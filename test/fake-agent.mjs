@@ -47,6 +47,11 @@ export function fakeAgent() {
         case 'get': return {session: input.session, usage: {tokens: agent.state.tokens, window: agent.state.window}, size: agent.state.size, turn: s.turn && {id: s.turn, state: 'working'}};
         case 'turn.get': if (s.turn === input.turn) return {turn: input.turn, state: 'working'}; if (!s.turns.has(input.turn)) throw error('agent.turn_not_found'); return {turn: input.turn, state: 'ended', status: s.turns.get(input.turn)};
         case 'handoff': if (s.turn) throw error('agent.busy', {turn: s.turn}); return {output: agent.summary};
+        case 'compact':
+          if (s.turn) throw error('agent.busy', {turn: s.turn});
+          s.turn = `T${++n}`;
+          agent.onEvent({session: input.session, turn: s.turn, state: 'working'});
+          return {turn: s.turn};
         case 'interrupt': return {};
         case 'delete': sessions.delete(input.session); return {};
         default: throw new Error(method);

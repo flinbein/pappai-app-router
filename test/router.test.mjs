@@ -65,30 +65,69 @@ test('an event reaches the agent, and the owner sees the session', async t => {
 test('an agent finds its key by its lease and session only', async t => {
   const w = await setup(t);
   await w.message(5);
-  assert.deepEqual(await w.call('router.me', {}, w.as('S1')), {key: 'tg:5', app: 'codex', session: 'S1', rules: [{id: 'new', reason: 'A message.'}], subscriptions: []});
-  for (const ctx of [{}, {lease: 'L1'}, w.as('S1', 'L2'), w.as('S1', 'FOREIGN'), w.as('S9')]) await assert.rejects(w.call('router.me', {}, ctx), {code: 'permission_denied'}, JSON.stringify(ctx));
+  assert.deepEqual(await w.call('router.agent.me', {}, w.as('S1')), {key: 'tg:5', app: 'codex', session: 'S1', rules: [{id: 'new', reason: 'A message.'}], subscriptions: [],
+    context: {tokens: 10, limit: 800, window: 1000}, size: {used: '0MB', limit: '50MB'}, age: {used: '0m', limit: '7d'}, renew: 'disabled'});
+  for (const ctx of [{}, {lease: 'L1'}, w.as('S1', 'L2'), w.as('S1', 'FOREIGN'), w.as('S9')]) await assert.rejects(w.call('router.agent.me', {}, ctx), {code: 'permission_denied'}, JSON.stringify(ctx));
+});
+
+test('an agent may renew its session when its entry allows it and a limit is near', async t => {
+  const w = await setup(t), me = w.as('S1');
+  await w.message(5);
+  const renew = () => w.call('router.agent.renew', {}, me);
+  await assert.rejects(renew(), {code: 'renew_not_allowed'});
+  const c = structuredClone(w.configs.get().config);
+  c.apps.codex.rotate = {maxSize: '100MB', renewFrom: 0.5};
+  await w.call('router.config.set', {config: c});
+  assert.equal((await w.call('router.agent.me', {}, me)).renew, 'not_due');
+  await assert.rejects(renew(), {code: 'renew_not_due', data: {tokens: 10, limit: 800, renewFrom: 0.5}});
+  w.agent.state.size = 52e6;
+  const before = await w.call('router.agent.me', {}, me);
+  assert.deepEqual([before.renew, before.size], ['available', {used: '52MB', limit: '100MB'}]);
+  assert.deepEqual([await renew(), (await w.call('router.agent.me', {}, me)).renew, w.agent.named('handoff').length], [{when: 'after this turn'}, 'asked', 0]);
+  w.agent.end('S1'); await flush();
+  assert.equal(w.agent.named('handoff').length, 1);
+  const {next} = w.store.key('tg:5');
+  for (const method of ['renew', 'compact']) await assert.rejects(w.call(`router.agent.${method}`, {}, w.as(next)), {code: 'session_not_ready'});
+  assert.equal((await w.call('router.agent.me', {}, w.as(next))).session, next);
+});
+
+test('every agent may have its context compacted', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  await assert.rejects(w.call('router.agent.compact', {}, {lease: 'L1'}), {code: 'permission_denied'});
+  assert.deepEqual(await w.call('router.agent.compact', {}, w.as('S1')), {when: 'after this turn'});
+  w.agent.end('S1'); await flush();
+  assert.equal(w.agent.named('compact').length, 1);
+});
+
+test('an agent whose APP does not say how full the session is still finds its key', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  w.agent.fail('get', Object.assign(new Error('away'), {code: 'account_unavailable'}));
+  const me = await w.call('router.agent.me', {}, w.as('S1'));
+  assert.deepEqual([me.key, me.context, me.size, me.renew], ['tg:5', undefined, undefined, 'disabled']);
 });
 
 test('an agent subscribes within the rights of its lease', async t => {
   const w = await setup(t);
   await w.message(5); await w.message(6);
   const me = w.as('S1'), other = w.as([...w.agent.sessions.keys()][1]);
-  const {id} = await w.call('router.subscriptions.add', {node: 'CRON', events: 'daily', reason: 'Every day.'}, me);
+  const {id} = await w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'daily', reason: 'Every day.'}, me);
   assert.ok(w.subscribed.at(-1).includes(`sub:${id}`));
-  assert.deepEqual((await w.call('router.subscriptions.list', {}, me)).subscriptions, [{id, node: 'CRON', events: 'daily', reason: 'Every day.'}]);
-  assert.deepEqual((await w.call('router.subscriptions.list', {}, other)).subscriptions, []);
-  await assert.rejects(w.call('router.subscriptions.delete', {id}, other), {code: 'subscription_not_found'});
+  assert.deepEqual((await w.call('router.agent.subscriptions.list', {}, me)).subscriptions, [{id, node: 'CRON', events: 'daily', reason: 'Every day.'}]);
+  assert.deepEqual((await w.call('router.agent.subscriptions.list', {}, other)).subscriptions, []);
+  await assert.rejects(w.call('router.agent.subscriptions.delete', {id}, other), {code: 'subscription_not_found'});
   w.denied.add('L1 event CRON secret'); w.denied.add('ROUTER event CRON mine');
-  await assert.rejects(w.call('router.subscriptions.add', {node: 'CRON', events: {secret: true}}, me), {code: 'permission_denied'});
-  await assert.rejects(w.call('router.subscriptions.add', {node: 'CRON', events: ['daily', 'mine']}, me), {code: 'permission_denied'});
+  await assert.rejects(w.call('router.agent.subscriptions.add', {node: 'CRON', events: {secret: true}}, me), {code: 'permission_denied'});
+  await assert.rejects(w.call('router.agent.subscriptions.add', {node: 'CRON', events: ['daily', 'mine']}, me), {code: 'permission_denied'});
   w.state.refuse = list => list.some(s => s.events === 'bad');
-  await assert.rejects(w.call('router.subscriptions.add', {node: 'CRON', events: 'bad'}, me), {code: 'invalid_input'});
-  await assert.rejects(w.call('router.subscriptions.add', {node: 'CRON', events: 'x', track: {absent: 'steer'}}, me), {code: 'invalid_input'});
+  await assert.rejects(w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'bad'}, me), {code: 'invalid_input'});
+  await assert.rejects(w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'x', track: {absent: 'steer'}}, me), {code: 'invalid_input'});
   assert.equal(w.store.subscriptions('tg:5').length, 1);
-  await w.call('router.subscriptions.delete', {id}, me);
+  await w.call('router.agent.subscriptions.delete', {id}, me);
   assert.ok(!w.subscribed.at(-1).includes(`sub:${id}`));
   for (let i = 0; i < 50; i++) w.store.addSubscription('tg:5', {node: 'CRON', events: 'daily'});
-  await assert.rejects(w.call('router.subscriptions.add', {node: 'CRON', events: 'daily'}, me), {code: 'too_many_subscriptions'});
+  await assert.rejects(w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'daily'}, me), {code: 'too_many_subscriptions'});
 });
 
 test('a configuration is taken whole or not at all', async t => {
@@ -181,7 +220,7 @@ test('the owner writes to a key by hand', async t => {
 test('commands of the owner change the subscriptions too', async t => {
   const w = await setup(t);
   await w.message(5);
-  const {id} = await w.call('router.subscriptions.add', {node: 'CRON', events: 'daily'}, w.as('S1'));
+  const {id} = await w.call('router.agent.subscriptions.add', {node: 'CRON', events: 'daily'}, w.as('S1'));
   await assert.rejects(w.call('router.sessions.switch', {key: 'tg:5', app: 'nope'}), {code: 'app_not_found'});
   for (const m of ['clear', 'delete']) await assert.rejects(w.call(`router.sessions.${m}`, {key: 'nope'}), {code: 'key_not_found'});
   await w.call('router.sessions.clear', {key: 'tg:5'});

@@ -119,8 +119,8 @@ test('messages during a turn join it, other chats go on beside it', async t => {
 
 test('an agent subscribes itself within its lease', async t => {
   const w = await world(t);
-  const add = event => `pappai call ${w.router} router.subscriptions.add '{"node": "${w.bot}", "events": "${event}", "reason": "Every day."}'`;
-  await w.say('1', `run (pappai call ${w.router} router.me '{}'; ${add('cron.daily')}; ${add('cron.secret')}) > ${w.dir}/out.txt 2>&1; true`);
+  const add = event => `pappai call ${w.router} router.agent.subscriptions.add '{"node": "${w.bot}", "events": "${event}", "reason": "Every day."}'`;
+  await w.say('1', `run (pappai call ${w.router} router.agent.me '{}'; ${add('cron.daily')}; ${add('cron.secret')}) > ${w.dir}/out.txt 2>&1; true`);
   await until('the turn', () => w.inputs.length === 1);
   await w.idle('1');
   const out = execFileSync('cat', [`${w.dir}/out.txt`]).toString();
@@ -174,6 +174,34 @@ test('a session is renewed and moved with its context', async t => {
   assert.deepEqual([(await w.agent(w.first, 'list')).sessions.length, (await w.agent(w.second, 'list')).sessions.length], [0, 1]);
   await w.own(w.router, 'router.sessions.delete', {key: 'tg:1'});
   assert.equal((await w.agent(w.second, 'list')).sessions.length, 0);
+});
+
+test('an agent hears of a limit, looks at its session and renews it', async t => {
+  // Every answer of the model costs 15 tokens.
+  const w = await world(t, {rotate: {maxTokens: 20, renewFrom: 0.5}});
+  await w.say('1', 'one');
+  const {session} = await w.idle('1');
+  await w.say('1', `run (pappai call ${w.router} router.agent.me '{}'; pappai call ${w.router} router.agent.renew '{}') > ${w.dir}/out.txt 2>&1; true`);
+  await until('a new session', async () => { const s = await w.state('1'); return s.session !== session && !s.turn; });
+  const out = readFileSync(`${w.dir}/out.txt`, 'utf8');
+  assert.match(out, /"tokens":\s*15[\s\S]*"renew":\s*"available"[\s\S]*after this turn/, out);
+  assert.deepEqual(w.inputs.map(m => m.notice ?? m.handoff ?? null), [null, {tokens: 15, limit: 20}, 'the summary']);
+  await w.say('1', 'two'); await w.idle('1');
+  assert.deepEqual([w.seen().at(-1), (await w.agent(w.first, 'list')).sessions.length], ['two', 1]);
+});
+
+test('an agent has its context compacted after its turn', async t => {
+  const w = await world(t);
+  await w.say('1', `run (pappai call ${w.router} router.agent.compact '{}'; pappai call ${w.router} router.agent.renew '{}') > ${w.dir}/out.txt 2>&1; true`);
+  await until('the turn', () => w.inputs.length === 1);
+  const compacted = async () => { const {session} = await w.state('1'); return session && (await w.agent(w.first, 'history', {session})).items.filter(i => i.name === 'compact').length; };
+  await until('the compaction', compacted);
+  const {session} = await w.idle('1');
+  assert.match(readFileSync(`${w.dir}/out.txt`, 'utf8'), /after this turn[\s\S]*renew_not_allowed/);
+  await sleep(500);
+  assert.deepEqual([await compacted(), w.inputs.length], [1, 1], 'nothing follows it');
+  await w.say('1', 'two'); await until('the message', () => w.seen().includes('two'));
+  assert.equal((await w.idle('1')).session, session);
 });
 
 test('a restart keeps the leases, and a lease that was deleted is made again', async t => {

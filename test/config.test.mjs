@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAge, validateRouterConfig } from '../src/config.mjs';
+import { parseAge, rotateOf, validateRouterConfig } from '../src/config.mjs';
 import { render } from '../src/template.mjs';
 
 const lease = {rpc: [{node: 'BOT', methods: 'telegram.message.send'}], files: {open: ['workspace']}, exec: true};
@@ -28,6 +28,15 @@ test('a configuration gets its defaults', () => {
   assert.deepEqual(validateRouterConfig(c), c, 'a configuration that was read can be set again');
 });
 
+test('an entry changes the limits for its own sessions', () => {
+  const c = example();
+  c.apps.codex.rotate = {maxSize: '100MB', renewFrom: 0.5};
+  const valid = validateRouterConfig(c);
+  assert.deepEqual(valid.apps.codex.rotate, {maxSize: '100MB', renewFrom: 0.5}, 'as it was written');
+  assert.deepEqual(rotateOf(valid, 'codex'), {maxTokens: 100000, maxSize: '100MB', maxAge: '7d', renewFrom: 0.5});
+  assert.deepEqual(rotateOf(valid, 'gone'), {maxTokens: 100000, maxSize: '50MB', maxAge: '7d'});
+});
+
 test('a wrong field is named by its path', () => {
   rejects(c => { c.extra = 1; }, '/extra');
   rejects(c => { delete c.apps.codex.node; }, '/apps/codex/node');
@@ -37,6 +46,9 @@ test('a wrong field is named by its path', () => {
   rejects(c => { c.defaults.cwd = 'project'; }, '/defaults/cwd');
   rejects(c => { c.defaults.rotate.maxAge = 'soon'; }, '/defaults/rotate/maxAge');
   rejects(c => { c.defaults.rotate.maxTokens = 0; }, '/defaults/rotate/maxTokens');
+  for (const renewFrom of [0, 1, '50%', null]) rejects(c => { c.defaults.rotate.renewFrom = renewFrom; }, '/defaults/rotate/renewFrom');
+  rejects(c => { c.apps.codex.rotate = {maxSize: 'big'}; }, '/apps/codex/rotate/maxSize');
+  rejects(c => { c.apps.codex.rotate = {maxTurns: 5}; }, '/apps/codex/rotate/maxTurns');
   rejects(c => { c.rules[1].id = 'new'; }, '/rules/1/id');
   rejects(c => { c.rules[0].id = 'a:b'; }, '/rules/0/id');
   rejects(c => { delete c.rules[0].node; }, '/rules/0/node');

@@ -44,6 +44,19 @@ export function checkTrack(value, path) {
   return track;
 }
 
+/** Limits of a session, all or some, as they are written. */
+function checkRotate(value, path) {
+  fields(value, path, [...Object.keys(ROTATE), 'renewFrom']);
+  const {maxTokens, maxSize, maxAge, renewFrom} = {...ROTATE, ...value};
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) fail(`${path}/maxTokens`, 'expected a number above 0');
+  if (parseSize(maxSize) === null) fail(`${path}/maxSize`, 'expected a size such as "50MB"');
+  if (parseAge(maxAge) === null) fail(`${path}/maxAge`, 'expected an age such as "7d", "12h" or "30m"');
+  if (renewFrom !== undefined && !(typeof renewFrom === 'number' && renewFrom > 0 && renewFrom < 1)) fail(`${path}/renewFrom`, 'expected a part of the limits between 0 and 1, such as 0.5');
+  return value;
+}
+/** The limits for the sessions of an entry. */
+export const rotateOf = ({apps, defaults}, app) => ({...defaults.rotate, ...(Object.hasOwn(apps, app) ? apps[app].rotate : {})});
+
 /** Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field. */
 export function validateRouterConfig(value) {
   const {apps = {}, defaults = {}, rules = []} = fields(value, '', ['apps', 'defaults', 'rules']);
@@ -51,17 +64,15 @@ export function validateRouterConfig(value) {
   for (const [name, entry] of Object.entries(apps)) {
     const path = `/apps/${name}`;
     if (!NAME.test(name)) fail(path, 'a name has letters, digits, - and _');
-    fields(entry, path, ['node', 'lease']);
+    fields(entry, path, ['node', 'lease', 'rotate']);
     text(entry.node, `${path}/node`);
+    if (entry.rotate !== undefined) checkRotate(entry.rotate, `${path}/rotate`);
     // pappai itself checks the rules, keys and exec when the lease is made.
     fields(entry.lease ?? {}, `${path}/lease`, ['rpc', 'files', 'exec']);
     if (entry.lease?.rpc !== undefined && !Array.isArray(entry.lease.rpc)) fail(`${path}/lease/rpc`, 'expected a list of rules');
   }
   checkChat(defaults, '/defaults', apps, ['rotate']);
-  const rotate = {...ROTATE, ...fields(defaults.rotate ?? {}, '/defaults/rotate', Object.keys(ROTATE))};
-  if (!Number.isSafeInteger(rotate.maxTokens) || rotate.maxTokens < 1) fail('/defaults/rotate/maxTokens', 'expected a number above 0');
-  if (parseSize(rotate.maxSize) === null) fail('/defaults/rotate/maxSize', 'expected a size such as "50MB"');
-  if (parseAge(rotate.maxAge) === null) fail('/defaults/rotate/maxAge', 'expected an age such as "7d", "12h" or "30m"');
+  const rotate = {...ROTATE, ...checkRotate(defaults.rotate ?? {}, '/defaults/rotate')};
   if (!Array.isArray(rules)) fail('/rules', 'expected a list');
   const ids = new Set();
   return {apps, defaults: {...defaults, rotate}, rules: rules.map((rule, i) => {

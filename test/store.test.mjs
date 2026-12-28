@@ -21,13 +21,13 @@ test('keys, records, subscriptions and leases survive a restart', t => {
   a.bind('k', {session: 'S', createdAt: 5});
   a.enqueue(record(1));
   const {id} = a.addSubscription('k', {node: 'CRON', events: 'daily', reason: 'r', track: {absent: 'enqueue'}});
-  a.setLease('codex', {node: 'PROFILE', lease: 'L'});
+  a.setLease('codex', {node: 'PROFILE', lease: 'L', own: 'O'});
   a.close();
   const b = make();
-  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, nextApp: null, dropped: 0, lost: 0});
+  assert.deepEqual(b.key('k'), {key: 'k', app: 'codex', session: 'S', chat: {instructions: 'x'}, turn: null, createdAt: 5, next: null, nextApp: null, dropped: 0, lost: 0, want: null, notice: null, warned: 0});
   assert.deepEqual(b.pending('k', 10).map(r => r.body), [{n: 1}]);
   assert.deepEqual(b.subscriptions('k'), [{id, key: 'k', node: 'CRON', events: 'daily', reason: 'r', track: {absent: 'enqueue'}}]);
-  assert.deepEqual(b.leases(), {codex: {node: 'PROFILE', lease: 'L', spec: {}, off: false}});
+  assert.deepEqual(b.leases(), {codex: {node: 'PROFILE', lease: 'L', spec: {}, own: 'O', off: false}});
   assert.equal(b.keyOf('S').key, 'k');
   assert.equal(b.key('other'), null);
 });
@@ -92,14 +92,27 @@ test('keys come in pages, the last used first', t => {
   assert.deepEqual(s.waiting(), [], 'only keys with records wait');
 });
 
-test('a file of an earlier version gets the new column', t => {
+test('a file of an earlier version gets the new columns', t => {
   const dir = mkdtempSync(join(tmpdir(), 'router-old-')), file = join(dir, 'r.sqlite'), old = new DatabaseSync(file);
-  old.exec("CREATE TABLE keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO keys(key, app, session) VALUES('k', 'codex', 'S')");
+  old.exec("CREATE TABLE keys(key TEXT PRIMARY KEY, app TEXT NOT NULL, session TEXT, chat TEXT NOT NULL DEFAULT '{}', turn TEXT, createdAt INTEGER, next TEXT, nextApp TEXT, usedAt INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO keys(key, app, session) VALUES('k', 'codex', 'S'); CREATE TABLE leases(app TEXT PRIMARY KEY, node TEXT NOT NULL, lease TEXT NOT NULL, spec TEXT NOT NULL, off INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO leases VALUES('codex', 'PROFILE', 'L', '{}', 0)");
   old.close();
   new Store(file).close();
   const s = new Store(file);
   t.after(() => { s.close(); rmSync(dir, {recursive: true, force: true}); });
-  assert.deepEqual([s.key('k').session, s.key('k').lost], ['S', 0]);
+  assert.deepEqual([s.key('k').session, s.key('k').lost, s.key('k').want, s.key('k').warned, s.leases().codex.own], ['S', 0, null, 0, '']);
   s.bind('k', {lost: 1});
   assert.equal(s.key('k').lost, 1);
+});
+
+test('a wish of an agent and what it is told survive a restart', t => {
+  const make = open(t), a = make();
+  a.bind('k', {app: 'codex', session: 'S', want: 'renew', notice: {size: '52MB', limit: '100MB'}, warned: 1});
+  a.bind('quiet', {app: 'codex', session: 'Q'});
+  a.close();
+  const b = make(), {want, notice, warned} = b.key('k');
+  assert.deepEqual([want, notice, warned, b.waiting()], ['renew', {size: '52MB', limit: '100MB'}, 1, ['k']]);
+  b.bind('k', {notice: null});
+  assert.equal(b.key('k').notice, null);
+  b.forgetSessions('codex');
+  assert.deepEqual([b.key('k').want, b.key('k').warned], [null, 0]);
 });

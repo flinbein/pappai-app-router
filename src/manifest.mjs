@@ -19,7 +19,7 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 \`\`\`json
 {"config": {
   "apps": {"codex": {"node": "AGENT_APP", "lease": {"rpc": [{"node": "BOT_APP", "methods": "telegram.message.send"}], "files": {"open": [{"origin": "..", "key": "workspace", "action": "open"}]}, "exec": true}}},
-  "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d"}},
+  "defaults": {"app": "codex", "cwd": "/workspace/project", "rotate": {"maxTokens": 200000, "maxSize": "50MB", "maxAge": "7d", "renewFrom": 0.5}},
   "rules": [{
     "id": "message", "node": "BOT_APP",
     "events": {"telegram.message.created": {"properties": {"chatId": {"enum": ["CHAT_ID"]}, "message": {"properties": {"outgoing": {"const": false}}}}}},
@@ -40,7 +40,16 @@ The agent works with the rights of this APP narrowed by the \`lease\` of its ent
 
 ## For agents
 
-\`router.me\` and \`router.subscriptions.*\` work only from a session of this router. A subscription brings only events that the lease of the session may receive.`;
+The lease of every entry opens \`router.agent.**\`, see the document \`router.agent\`. Nobody else can use these methods.`;
+
+const AGENT = `These methods work only from a session of this router; the lease of the session opens them, and the router decides what is possible at the moment.
+
+- \`router.agent.me\` shows the key, the rules and subscriptions, \`context\`, \`size\` and \`age\` with their limits, and \`renew\`: \`disabled\`, \`not_due\`, \`available\` or \`asked\`.
+- \`router.agent.subscriptions.*\` bring more events to this session.
+- \`router.agent.renew\` replaces the session after the turn: it writes a summary, and a new session reads it. The key, the subscriptions and the waiting events stay. It works from \`rotate.renewFrom\` of a limit on; without this setting it answers \`renew_not_allowed\`, earlier \`renew_not_due\`.
+- \`router.agent.compact\` replaces the history in the context by a summary after the turn. The session stays and its size does not shrink. The agent gets no turn after it until the next event.
+
+From \`renewFrom\` on, events come with \`"notice": {"size": "52MB", "limit": "100MB"}\` (or \`tokens\`, \`age\`), once and once more at 90%. At the limit the router replaces the session itself.`;
 
 /**
  * @param {string} root the absolute path of this package
@@ -67,11 +76,14 @@ export function manifest(root, node) {
       'router.chat.send': method('Write to the agent of a key as a person: the text goes as it is. A new key gets a session.', {key, text: {type: 'string', minLength: 1}, chat}, ['key', 'text']),
       'router.sessions.changed': {type: 'event', description: 'A key got a session (`bound`), another one (`rebound`) or lost it (`unbound`).',
         schema: {data: {type: 'object', properties: {key: string, change: {enum: ['bound', 'rebound', 'unbound']}, app: string, session: {type: ['string', 'null']}}}}},
-      'router.me': method('For agents: read the key of this session, its rules and subscriptions.', {}, [], read),
-      'router.subscriptions': {type: 'document', description: 'For agents: the events that come to this session.', doc: 'These methods work only from a session of this router. A subscription brings only events that the lease of the session may receive.'},
-      'router.subscriptions.list': method('For agents: list the subscriptions of this session.', {}, [], read),
-      'router.subscriptions.add': method('For agents: receive more events in this session.', {node: names, events, reason: describe(string, 'Comes with every event: what to do with it.'), track}, ['node', 'events']),
-      'router.subscriptions.delete': method('For agents: delete a subscription of this session.', {id: string}, ['id']),
+      'router.agent': {type: 'document', description: 'For agents: what a session of this router can do for itself.', doc: AGENT},
+      'router.agent.me': method('For agents: read the key of this session, its rules and subscriptions, and how full its context and the session are.', {}, [], read),
+      'router.agent.renew': method('For agents: go on in a new session that starts from a summary, after this turn. Only near a limit, when the router allows it.', {}, []),
+      'router.agent.compact': method('For agents: replace the history in your context by a summary, after this turn.', {}, []),
+      'router.agent.subscriptions': {type: 'document', description: 'For agents: the events that come to this session.', doc: 'A subscription brings only events that the lease of the session may receive. It stays when the session is replaced.'},
+      'router.agent.subscriptions.list': method('For agents: list the subscriptions of this session.', {}, [], read),
+      'router.agent.subscriptions.add': method('For agents: receive more events in this session.', {node: names, events, reason: describe(string, 'Comes with every event: what to do with it.'), track}, ['node', 'events']),
+      'router.agent.subscriptions.delete': method('For agents: delete a subscription of this session.', {id: string}, ['id']),
     },
   };
 }

@@ -3,7 +3,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
-const OWN = {node: '.', methods: ['router.me', 'router.subscriptions.*']};
+// What of it an agent may use at the moment is the decision of the methods.
+const OWN = {node: '.', methods: 'router.agent.**'}, own = JSON.stringify(OWN);
 const GONE = new Set(['pappai.not_found', 'pappai.lease_revoked']);
 export const permission = rule => `This APP, and every team above it that limits permissions, needs ${JSON.stringify(rule)}`;
 
@@ -68,11 +69,11 @@ export class AppLeases {
     const rpc = [...(spec.rpc ?? []), OWN];
     if (!now) {
       const {id} = await this.#runtime.call(`${this.#self}/+`, '$.new.lease', {name: app, to: [node], delegate: 1, rpc, ...(spec.files !== undefined ? {files: spec.files} : {}), ...(spec.exec ? {exec: spec.exec} : {})});
-      this.#store.setLease(app, {node, lease: id, spec});
+      this.#store.setLease(app, {node, lease: id, spec, own});
       return;
     }
-    if (!isDeepStrictEqual(now.spec, JSON.parse(JSON.stringify(spec)))) {
-      const change = (field, method, input) => isDeepStrictEqual(now.spec[field], spec[field]) ? null : this.#runtime.call(now.lease, method, input);
+    if (now.own !== own || !isDeepStrictEqual(now.spec, JSON.parse(JSON.stringify(spec)))) {
+      const change = (field, method, input) => isDeepStrictEqual(now.spec[field], spec[field]) && (field !== 'rpc' || now.own === own) ? null : this.#runtime.call(now.lease, method, input);
       const exec = () => change('exec', '$.lease.set', {exec: spec.exec ?? false});
       if (!spec.exec) await exec();
       await change('rpc', '$.permissions.set', {permissions: rpc});
@@ -80,6 +81,6 @@ export class AppLeases {
       if (spec.exec) await exec();
     }
     if (now.off) await this.#runtime.call(now.lease, '$.lifecycle.start');
-    this.#store.setLease(app, {node, lease: now.lease, spec});
+    this.#store.setLease(app, {node, lease: now.lease, spec, own});
   }
 }

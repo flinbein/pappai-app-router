@@ -12,7 +12,7 @@ test('the first event makes a session with the lease of the entry and starts a t
   assert.deepEqual([create.app, create.method, create.input.lease, create.input.title], ['codex', 'create', 'LEASE', 'k']);
   const {instructions, ...settings} = create.input.settings;
   assert.deepEqual(settings, {model: 'm', effort: 'low', cwd: '/w'});
-  assert.match(instructions, /router\.subscriptions\.add[\s\S]*Common\.\n\nChat\.$/);
+  assert.match(instructions, /router\.agent\.subscriptions\.add[\s\S]*Common\.\n\nChat\.$/);
   assert.deepEqual(send.input, {session: 'S1', turn: 'new', input: '{"events":[{"from":"BOT","event":"msg","data":{"n":1},"rules":["a"]}],"reasons":{"a":"r"}}'});
   assert.deepEqual([w.store.key('k').turn, w.changes], ['T2', [['bound', 'S1']]]);
 });

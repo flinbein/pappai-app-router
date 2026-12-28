@@ -1,8 +1,9 @@
 // The router: its methods, and the way of an event to the worker of its key.
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
-import { checkChat, checkTrack, validateRouterConfig } from './config.mjs';
+import { checkChat, checkTrack, rotateOf, validateRouterConfig } from './config.mjs';
 import { Intake, subscriptionList } from './intake.mjs';
 import { AppLeases, permission } from './leases.mjs';
+import { fullest, measure, noticesDue, shown } from './rotation.mjs';
 import { matchesTemplate } from './template.mjs';
 import { tidy } from './tidy.mjs';
 import { KeyWorker } from './worker.mjs';
@@ -127,8 +128,22 @@ export function createRouter({runtime, self, config, store, log = m => console.e
     const app = call.lease && leases.app(call.lease), session = call.tag?.session;
     const r = app && session ? store.keyOf(session) : null;
     if (!r || (r.session === session ? r.app : r.nextApp) !== app) throw denied('Only the agent of a session of this router may call this');
-    return {...r, app, session};
+    return {...r, app, session, ready: r.session === session};
   }
+  /** How full the session of an agent is, and whether it may ask for a new one. state: null when its APP does not say. */
+  function fullness({app, createdAt, want, ready}, state) {
+    const rotate = rotateOf(settings(), app), all = measure(state ?? {}, ready ? createdAt : null, rotate, Date.now()), top = fullest(all);
+    const [context, size, age] = all.map(({show: [used, limit]}) => ({used, limit})), {tokens, window} = state?.usage ?? {};
+    return {rotate, top, fields: {...(state?.usage ? {context: {tokens, limit: context.limit, ...(window ? {window} : {})}} : {}), ...(state ? {size} : {}), age,
+      renew: rotate.renewFrom === undefined ? 'disabled' : want === 'renew' ? 'asked' : ready && noticesDue(top, rotate) ? 'available' : 'not_due'}};
+  }
+  const stateOf = ({app, session}) => runtime.call(nodeOf(app), 'agent.session.get', {session});
+  /** Notes what an agent wants to be done with its session after the turn. */
+  const ask = ({key, ready}, want) => {
+    if (!ready) throw new MethodError('session_not_ready', 'This session still reads the summary of the earlier one');
+    worker(key).ask(want);
+    return {when: 'after this turn'};
+  };
   const publicSubscription = ({id, node, events, reason, track}) => ({id, node, events, ...(reason !== null ? {reason} : {}), ...(track ? {track} : {})});
 
   const methods = {
@@ -176,12 +191,23 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       worker(key).wake();
       return {key, queued: store.count(key)};
     },
-    'router.me': (_, ctx) => {
-      const {key, app, session} = caller(ctx);
-      return {key, app, session, rules: settings().rules.filter(r => matchesTemplate(r.key, key)).map(({id, reason}) => ({id, ...(reason ? {reason} : {})})), subscriptions: store.subscriptions(key).map(publicSubscription)};
+    'router.agent.me': async (_, ctx) => {
+      const me = caller(ctx), {key, app, session} = me, state = await stateOf(me).catch(() => null);
+      return {key, app, session, rules: settings().rules.filter(r => matchesTemplate(r.key, key)).map(({id, reason}) => ({id, ...(reason ? {reason} : {})})), subscriptions: store.subscriptions(key).map(publicSubscription), ...fullness(me, state).fields};
     },
-    'router.subscriptions.list': (_, ctx) => ({subscriptions: store.subscriptions(caller(ctx).key).map(publicSubscription)}),
-    'router.subscriptions.add': ({node, events, reason = null, track = null}, ctx) => exclusive(async () => {
+    'router.agent.renew': async (_, ctx) => {
+      const me = caller(ctx);
+      if (rotateOf(settings(), me.app).renewFrom === undefined) throw new MethodError('renew_not_allowed', 'The router renews the sessions of this entry only by itself');
+      if (me.ready) {
+        const {rotate, top} = fullness(me, await stateOf(me));
+        if (!noticesDue(top, rotate)) throw new MethodError('renew_not_due', `The session is not full enough: ${JSON.stringify(shown(top))}, and it may be renewed from ${rotate.renewFrom} of a limit`, {...shown(top), renewFrom: rotate.renewFrom});
+      }
+      // The key may have got another session while its APP was asked.
+      return ask(caller(ctx), 'renew');
+    },
+    'router.agent.compact': (_, ctx) => ask(caller(ctx), 'compact'),
+    'router.agent.subscriptions.list': (_, ctx) => ({subscriptions: store.subscriptions(caller(ctx).key).map(publicSubscription)}),
+    'router.agent.subscriptions.add': ({node, events, reason = null, track = null}, ctx) => exclusive(async () => {
       const {key, app} = caller(ctx);
       if (track) asInput(() => checkTrack(track, '/track'));
       if (store.subscriptions(key).length >= SUBSCRIPTIONS_MAX) throw new MethodError('too_many_subscriptions', `A session has at most ${SUBSCRIPTIONS_MAX} subscriptions`);
@@ -197,7 +223,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       await subscribe();
       return added;
     }),
-    'router.subscriptions.delete': ({id}, ctx) => exclusive(async () => {
+    'router.agent.subscriptions.delete': ({id}, ctx) => exclusive(async () => {
       if (!store.deleteSubscription(caller(ctx).key, id)) throw new MethodError('subscription_not_found', 'No such subscription of this session');
       await subscribe();
       return {};

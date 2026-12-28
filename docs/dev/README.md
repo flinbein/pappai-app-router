@@ -5,7 +5,7 @@
 | `router.mjs` | the methods, and the way of an event to its worker |
 | `intake.mjs` | an event → rules → key → what `track` says |
 | `worker.mjs` | the queue of one key: messages, turns, rotation, commands |
-| `rotation.mjs` | when a session is due |
+| `rotation.mjs` | how full a session is and when it is due |
 | `leases.mjs` | one lease for each entry of `apps` |
 | `store.mjs` | SQLite |
 | `tidy.mjs` | deletes sessions that no key needs |
@@ -31,6 +31,12 @@
 
 **Rules of the owner need no check against the lease,** subscriptions of agents do: `checkPermissions` with `as: LEASE` for every event, with its data.
 
-**The agent is known by its lease and its tag.** Only the agent APP can enter the lease and set the tag `session`, so the lease of an entry opens `router.me` and `router.subscriptions.*` for the agents of this entry alone.
+**The agent is known by its lease and its tag.** Only the agent APP can enter the lease and set the tag `session`, so the lease of an entry opens `router.agent.**` for the agents of this entry alone. The lease has this one rule, and the methods decide what is possible at the moment: a limit that comes near is no permission. `leases.own` keeps the rule that a lease was made with, so a new version changes the leases that exist.
+
+**An agent never changes its session during its turn.** `renew` and `compact` only write `want` to the key, and the loop acts after the turn. `renew` stays written down until the new session has taken over, so a restart does not forget it. A compaction is a turn that nobody follows with a message, so an agent cannot keep itself busy with it.
+
+**After a turn, in this order:** the agent wants a new session, or a limit is reached: rotation. It wants a compaction: that, and then the limits again. When only the tokens are at their limit, the compaction goes first, because it frees them; it never makes a session smaller or younger.
+
+**A notice waits for the next events** and starts no turn: a turn costs tokens and may write to people. `warned` counts how many the session has got. It falls when a compaction has freed the context, so the next approach is told again.
 
 **Nothing of an event is logged,** nor the message of an error, which may repeat it.

@@ -58,6 +58,7 @@ export function manifest(root, node) {
       'router.config.set': method('Replace the configuration; answers with warnings about missing permissions.', {
         config: object({apps: {type: 'object'}, defaults: {type: 'object'}, rules: {type: 'array', items: {type: 'object'}}}), baseVersion: {type: 'integer', minimum: 0},
         strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config']),
+      'router.sessions': {type: 'document', description: 'The keys and their sessions: read, clear, move or delete them.', doc: 'A key is made by a rule or by `router.chat.send`. Each has one session of an agent APP; `clear` and `switch` give it a new one.'},
       'router.sessions.list': method('List the keys with their sessions, the last used first.', {cursor: string, limit: {...integer, minimum: 1, maximum: 100}}, [], read),
       'router.sessions.get': method('Read the state of a key.', {key}, ['key'], read),
       'router.sessions.clear': method('Start a key anew. With `handoff` the new session gets a summary and the subscriptions stay.', {key, handoff: boolean}, ['key'], long),
@@ -67,6 +68,7 @@ export function manifest(root, node) {
       'router.sessions.changed': {type: 'event', description: 'A key got a session (`bound`), another one (`rebound`) or lost it (`unbound`).',
         schema: {data: {type: 'object', properties: {key: string, change: {enum: ['bound', 'rebound', 'unbound']}, app: string, session: {type: ['string', 'null']}}}}},
       'router.me': method('For agents: read the key of this session, its rules and subscriptions.', {}, [], read),
+      'router.subscriptions': {type: 'document', description: 'For agents: the events that come to this session.', doc: 'These methods work only from a session of this router. A subscription brings only events that the lease of the session may receive.'},
       'router.subscriptions.list': method('For agents: list the subscriptions of this session.', {}, [], read),
       'router.subscriptions.add': method('For agents: receive more events in this session.', {node: names, events, reason: describe(string, 'Comes with every event: what to do with it.'), track}, ['node', 'events']),
       'router.subscriptions.delete': method('For agents: delete a subscription of this session.', {id: string}, ['id']),

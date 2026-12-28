@@ -13,6 +13,8 @@ const TRACK = {
   processing: ['The original is in the running turn', [{name: 'Join the turn', value: 'steer'}, {name: 'Wait for the next turn', value: 'enqueue'}, {name: 'Ignore it', value: 'ignore'}]],
 };
 const ROTATE = [['maxTokens', 'Tokens in the context', '200000'], ['maxSize', 'Size of the session', '50MB'], ['maxAge', 'Age', '7d'], ['renewFrom', 'The agent may renew from, %', 'never']];
+// The rights to call a node and to hear it do not show its name.
+const SEE = '{"node": true, "discover": true}';
 const pretty = value => JSON.stringify(value, null, 2);
 
 export function configPages(app) {
@@ -39,10 +41,11 @@ export function configPages(app) {
   const modelsOf = node => !node ? {} : learn(models, node, async () => (await api.call(node, 'agent.models')).models);
   const nodesWith = (title, allow) => async () => {
     const nodes = await app.act('Reading the tree…', app.readNodes);
+    if (nodes && !nodes.some(n => n.type === 'app' && n.id !== api.self)) { shell().note(`The router sees no other APPs, so type the ID. To choose from the tree it needs ${SEE}.`, 'warn'); return null; }
     return nodes ? {title, roots: nodeTree(nodes), allow, icons: ICONS} : null;
   };
   const folders = value => () => app.act('Reading the folders…', () => folderTree(api.folders, value()));
-  const describeNode = id => app.nameOf(id) ? {text: app.nameOf(id)} : app.nodes ? {text: 'The router does not see this node', kind: 'warn'} : null;
+  const describeNode = id => app.nameOf(id) ? {text: app.nameOf(id)} : app.nodes ? {text: `For its name the router needs ${SEE}`} : null;
 
   // ---- Parts of the pages
 
@@ -258,7 +261,8 @@ export function configPages(app) {
   }
 
   const lacks = top => () => (app.status?.warnings ?? []).some(w => w.field.startsWith(top)) ? 'warn' : null;
-  const again = () => { let any = false; for (const cache of [known, models, keys]) for (const [id, entry] of cache) if (entry.error) any = cache.delete(id); return any; };
+  /** What was refused or empty is read again when a page is opened: a permission may have come. */
+  const again = () => { let any = false; for (const cache of [known, models, keys]) for (const [id, entry] of cache) if (entry.error || entry.value && !Object.keys(entry.value).length) any = cache.delete(id); return any; };
   return [
     {id: 'agents', title: 'Agents', badge: lacks('/apps'), render: agentsPage, enter: again},
     {id: 'rules', title: 'Rules', badge: lacks('/rules'), render: rulesPage, enter: again},

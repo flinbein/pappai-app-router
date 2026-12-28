@@ -10,6 +10,9 @@
 | `store.mjs` | SQLite |
 | `tidy.mjs` | deletes sessions that no key needs |
 | `config.mjs`, `template.mjs` | the configuration and `{{…}}` |
+| `terminal/main.mjs`, `terminal/app.mjs` | `router.terminal`: its process, the draft, saving, reading again |
+| `terminal/sessions.mjs`, `terminal/config-pages.mjs` | the pages |
+| `terminal/model.mjs`, `terminal/trees.mjs` | the configuration as fields, and what there is to choose from; without a screen |
 
 **The controller matches events.** The router calls `handler.subscriptions.set` with the IDs `rule:ID`, `app:NAME` and `sub:ID`, and `subscriptionIds` of an event name what it is for. These subscriptions survive a crash of the process, not a stop of the APP. A new list is tried before it is stored: one that the controller refuses would leave the router deaf at its next start.
 
@@ -38,5 +41,15 @@
 **After a turn, in this order:** the agent wants a new session, or a limit is reached: rotation. It wants a compaction: that, and then the limits again. When only the tokens are at their limit, the compaction goes first, because it frees them; it never makes a session smaller or younger.
 
 **A notice waits for the next events** and starts no turn: a turn costs tokens and may write to people. `warned` counts how many the session has got. It falls when a compaction has freed the context, so the next approach is told again.
+
+**The terminal is a process for each call and works through the public methods.** So whatever it does can be done without it, and a crash of the form does not touch the router. It checks no permissions of its caller: the right to the method is the right to all of it.
+
+**The form gives back what the user did not touch exactly as it came.** Every part keeps its raw value beside the fields and compares them when it is saved. What the fields cannot say, such as `deny` or a schema with `minimum`, is shown as JSON. A schema that lets data without the field through is one of these: a condition always writes `required`.
+
+**A value that is typed into a condition may be a text or a number,** because the same ID is a string in one APP and a number in another. A new `5` becomes `enum: ["5", 5]`; a condition that was there keeps the types of its values.
+
+**The name of an entry of `apps` cannot be changed in the form.** Sessions belong to the name, so a new one would leave them waiting for the old.
+
+**A conflict of versions is settled by entries,** and in the settings by fields: an agent or a rule that only one side has changed is taken from that side. When both have, the user's stays and the form says so instead of saving it.
 
 **Nothing of an event is logged,** nor the message of an error, which may repeat it.

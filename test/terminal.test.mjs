@@ -11,7 +11,7 @@ const data = {type: 'object', properties: {chat: {type: 'integer'}, message: {ty
 const FEATURES = {BOT: {'$.node.get': {type: 'method'}, 'msg.new': {type: 'event', description: 'A new message.', schema: {data}}, 'msg.edited': {type: 'event', schema: {data}}, 'msg.send': {type: 'method', description: 'Send a message.', schema: {input: {type: 'object', properties: {chat: {type: 'integer'}, text: {type: 'string'}}}}}}};
 const KEYS = {own: [{name: 'project', root: '/workspace/project', mode: 'RW'}, {name: 'code', root: '/workspace/code', mode: 'R'}], received: [{origin: '~', key: 'workspace', root: '/workspace', mode: 'RW', opened: null}]};
 
-async function world(t, {config = CONFIG, size, before = () => {}, keys = KEYS, help = async node => FEATURES[node] ?? {}} = {}) {
+async function world(t, {config = CONFIG, size, before = () => {}, keys = KEYS, help = async node => FEATURES[node] ?? {}, nodes = () => NODES} = {}) {
   const r = await setup(t, config), log = [];
   await before(r);
   const api = {
@@ -23,7 +23,7 @@ async function world(t, {config = CONFIG, size, before = () => {}, keys = KEYS, 
       if (method === 'agent.models') return {models: [{id: 'big', name: 'Big', isDefault: true, efforts: ['low', 'high']}, {id: 'small', name: 'Small', efforts: ['low']}]};
       throw error('pappai.permission_denied');
     },
-    nodes: async () => NODES, help, folders: async path => ({'/': ['workspace'], '/workspace': ['code', 'project']})[path] ?? [],
+    nodes: async () => nodes(), help, folders: async path => ({'/': ['workspace'], '/workspace': ['code', 'project']})[path] ?? [],
   };
   const s = await testScreen(size), w = {...s, r, log, exits: 0};
   t.after(() => s.close());
@@ -275,6 +275,32 @@ test('what the router lacks stands at its place', async t => {
   await w.go('agents');
   await w.press('app:codex');
   assert.match(await w.frame(), /"methods":"msg\.send"/);
+});
+
+test('nodes that the router may not see are told with the rule for it', async t => {
+  let seen = NODES.filter(n => ['T', 'ROUTER'].includes(n.id));
+  const w = await world(t, {nodes: () => seen});
+  await w.go('agents');
+  await w.press('app:codex');
+  await w.until(/For its name the router needs \{"node": true, "discover": true\}/);
+  await w.press('app:codex:node:browse');
+  assert.match(await w.until(/sees no other APPs/), /"discover": true/);
+  assert.equal(w.shell.ui.overlay, null);
+  seen = NODES;
+  await w.go('rules');
+  await w.until(/from Telegram/);
+});
+
+test('a description that could not be read is asked for again', async t => {
+  let closed = true;
+  const w = await world(t, {help: async node => closed ? {} : FEATURES[node] ?? {}});
+  await w.go('rules'); await w.press('rule:new');
+  await w.until(/Key of the session/);
+  assert.equal(w.shell.ui.ring.some(e => e.key === 'rule:new:events:0:name:browse'), false);
+  closed = false;
+  await w.go('settings'); await w.until(/New sessions/); await sleep(60);
+  await w.go('rules');
+  await w.ready('rule:new:events:0:name:browse');
 });
 
 test('the settings offer the models of the agent', async t => {

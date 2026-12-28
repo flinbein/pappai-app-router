@@ -68,7 +68,11 @@ export function openTerminal(renderer, {api, stored, onExit, pollMs = 2500}) {
     try {
       const page = pages.find(p => p.id === shell.page);
       // What could not be read may be readable now.
-      if (entered !== page && page.enter?.()) app.redraw(page.id);
+      if (entered && entered !== page) {
+        const names = JSON.stringify(app.nodes), again = page.enter?.();
+        await app.readNodes().catch(() => {});
+        if (again || JSON.stringify(app.nodes) !== names) app.redraw(page.id);
+      }
       entered = page;
       await page.poll?.();
       if (Date.now() - statusAt >= 2 * pollMs) await readStatus();

@@ -6,7 +6,7 @@ A [pappai](https://github.com/flinbein/pappai) APP that leads events of other AP
 
 ## Install
 
-The package needs Node 24.2 or later inside pappai. Install it once in a folder of the workspace, for example `/workspace/pkgs`:
+The package needs Node 26.4 or later inside pappai. Install it once in a folder of the workspace, for example `/workspace/pkgs`:
 
 ```sh
 npm install --prefix /workspace/pkgs @flinbein/pappai-app-router
@@ -36,6 +36,31 @@ To update, install the new version, run `setup.mjs` again and restart the APP. A
 | `{"node": "BOT_APP", "methods": "telegram.message.send"}` | what the agents do: a lease never gives more than the router has |
 
 The router also needs the folders that it lends, opened or as file keys of its own. `router.status` and the answer of `router.config.set` name the missing permissions.
+
+## The terminal
+
+`router.terminal` shows and changes all of the router. Press **Run** at the method in the panel, or:
+
+```sh
+pappai call ROUTER_APP router.terminal --tty
+```
+
+| Page | |
+| --- | --- |
+| Sessions | the keys with their state, context and size. Open one to read its history, write to the agent, interrupt the turn, renew, clear, move or delete the session |
+| Subscriptions | the events that agents have subscribed their sessions to |
+| Agents | `apps`: the APP, what its agents may call and hear, their folders and programs, limits of their own |
+| Rules | events, conditions, keys, instructions |
+| Settings | `defaults`: the settings of new sessions and the limits |
+
+Sessions and subscriptions change at once. Agents, rules and settings are a draft until `Ctrl+S`; a change that somebody else saves meanwhile is taken into it. Conditions are lists of fields and values: they become `enum` or `const` with `required`. A schema that says more is edited as JSON.
+
+**Whoever may call `router.terminal` may do everything in it.** It reads nodes, models and folders with the permissions of the router. Two more make it easier to use, and without them IDs and names are typed:
+
+| Rule | For |
+| --- | --- |
+| `{"node": true, "discover": true}` | the names of nodes, and the tree to choose from |
+| `{"node": ".", "methods": "$.files.state"}` | the file keys that an agent can get |
 
 ## Example: Telegram
 
@@ -110,6 +135,8 @@ An entry of `apps` may have a `rotate` of its own; what it leaves out comes from
 
 `renewFrom` lets the agent choose the moment. With `"rotate": {"maxSize": "100MB", "renewFrom": 0.5}` the next events after the first half of any limit carry `"notice": {"size": "52MB", "limit": "100MB"}` (or `tokens`, `age`), and once more from 90% on. The agent finishes its work and calls `router.agent.renew`; at the limit the router replaces the session anyway. Without `renewFrom` there are no notices, and the agent cannot renew its session.
 
+Codex keeps up to 64,000 tokens of the latest user messages when it compacts a context, and the events of the router are such messages. So `router.agent.compact` frees little in a session that consists mostly of events; there `renew` helps.
+
 Tokens often run out before megabytes. For long sessions raise `maxTokens` too, and keep `maxSize` below `maxSessionSize` of the agent APP.
 
 ## Work with sessions
@@ -117,6 +144,9 @@ Tokens often run out before megabytes. For long sessions raise `maxTokens` too, 
 | Method | |
 | --- | --- |
 | `router.sessions.list`, `router.sessions.get({key})` | the keys with their sessions, queues and problems |
+| `router.sessions.history({key, from?, direction?, limit?})` | the messages and actions of the present session, by pages from the end |
+| `router.sessions.interrupt({key})` | end the running turn; its events are not sent again |
+| `router.sessions.subscriptions.list({key?})`, `router.sessions.subscriptions.delete({key, id})` | what agents have subscribed to |
 | `router.chat.send({key, text})` | write to the agent yourself; a new key gets a session |
 | `router.sessions.clear({key, handoff?})` | start anew: without `handoff` the history and the subscriptions of the agent go, with it a summary and the subscriptions stay |
 | `router.sessions.switch({key, app})` | go on with another agent APP |
@@ -146,8 +176,6 @@ When somebody deletes a session at its agent APP, the key stays with its waiting
 - An event whose delivery was in doubt is sent again with `"repeated": true`. So are the events of a turn that failed or was lost with the lease of its session, twice at most; then they count as `dropped`. A turn that somebody interrupted is over.
 - While an agent APP is away or has no account, events wait: up to 1000 for a key. Later ones and data over 256 KiB are dropped and counted as `dropped`.
 
-A terminal for all of this, `router.terminal`, is planned.
-
 ## Develop
 
-`npm test` runs the tests. `sh test/linux/run.sh PAPPAI_SOURCE` tests the packages in the controller's image with the real Codex and stand-ins for OpenAI and Telegram; it needs Docker, and `pappai-agent-kit` and `pappai-app-codex` next to this folder. Decisions are in [docs/dev](docs/dev/README.md).
+`npm test` runs the tests. `sh test/linux/run.sh PAPPAI_SOURCE` tests the packages in the controller's image with the real Codex and stand-ins for OpenAI and Telegram; it needs Docker, and `pappai-agent-kit`, `pappai-tui` and `pappai-app-codex` next to this folder. Decisions are in [docs/dev](docs/dev/README.md).

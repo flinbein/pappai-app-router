@@ -72,7 +72,7 @@ export function manifest(root, node) {
       'router.config.set': method('Replace the configuration; answers with warnings about missing permissions.', {
         config: object({apps: {type: 'object'}, defaults: {type: 'object'}, rules: {type: 'array', items: {type: 'object'}}}), baseVersion: {type: 'integer', minimum: 0},
         strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config']),
-      'router.sessions': {type: 'document', description: 'The keys and their sessions: read, clear, move or delete them.', doc: 'A key is made by a rule or by `router.chat.send`. Each has one session of an agent APP; `clear` and `switch` give it a new one.'},
+      'router.sessions': {type: 'document', description: 'The keys and their sessions: read, clear, move or delete them.', doc: 'A key is made by a rule or by `router.chat.send`. Each has one session of an agent APP; `clear` and `switch` give it a new one. `router.terminal` shows them all.'},
       'router.sessions.list': method('List the keys with their sessions, the last used first.', {cursor: string, limit: {...integer, minimum: 1, maximum: 100}}, [], read),
       'router.sessions.get': method('Read the state of a key.', {key}, ['key'], read),
       'router.sessions.history': method('Read the messages and actions in the present session of a key, by pages from the end.', {key,

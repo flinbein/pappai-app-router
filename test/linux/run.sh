@@ -1,14 +1,16 @@
 #!/bin/sh
 # Tests the installed packages in a real pappai, with the real Codex, a stand-in for OpenAI and one for Telegram:
-# sh test/linux/run.sh PAPPAI_SOURCE. Needs Docker, and pappai-agent-kit and pappai-app-codex next to this folder.
+# sh test/linux/run.sh PAPPAI_SOURCE. Needs Docker, and pappai-agent-kit, pappai-tui and pappai-app-codex next to this folder.
 set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
 kit=$(cd "${KIT_SOURCE:-$here/../pappai-agent-kit}" && pwd)
+tui=$(cd "${TUI_SOURCE:-$here/../pappai-tui}" && pwd)
 codex=$(cd "${CODEX_SOURCE:-$here/../pappai-app-codex}" && pwd)
 ctx=$(mktemp -d)
 docker build -q -t pappai-test-agents -f "$1/Dockerfile.test" "$1" >/dev/null
-for p in "$kit" "$codex" "$here"; do (cd "$p" && npm pack --silent --pack-destination "$ctx" >/dev/null) & done; wait
+for p in "$kit" "$tui" "$codex" "$here"; do (cd "$p" && npm pack --silent --pack-destination "$ctx" >/dev/null) & done; wait
 mv "$ctx"/flinbein-pappai-agent-kit-*.tgz "$ctx/kit.tgz"
+mv "$ctx"/flinbein-pappai-tui-*.tgz "$ctx/tui.tgz"
 mv "$ctx"/flinbein-pappai-app-codex-*.tgz "$ctx/codex.tgz"
 mv "$ctx"/flinbein-pappai-app-router-*.tgz "$ctx/router.tgz"
 cp -r "$here/test/linux" "$codex/test/provider.mjs" "$ctx/"

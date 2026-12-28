@@ -1,6 +1,6 @@
 // The router with real agent APPs in a real controller.
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeTest from 'node:test';
@@ -252,4 +252,52 @@ test('a session that somebody deleted at its agent is replaced, and the next one
   await w.say('1', 'three'); await until('the last message', () => w.seen().includes('three'));
   assert.deepEqual(w.inputs.map(m => [m.events[0].data.message.text, m.handoff]), [['one', undefined], ['hold', null], ['two', null], ['three', undefined]], 'the turn that was stopped does not run again');
   assert.equal((await w.agent(w.first, 'list')).sessions.length, 1);
+});
+
+test('router.terminal on a real terminal: read a session, write to it, change the settings and leave', async t => {
+  const w = await world(t);
+  await w.say('1', 'one'); await w.idle('1');
+  // @ts-ignore: comes with the image
+  const { default: xterm } = await import(`${PKGS}/node_modules/@xterm/headless/lib-headless/xterm-headless.js`);
+  const term = new xterm.Terminal({rows: 44, cols: 120, allowProposedApi: true}), since = performance.now();
+  const c = spawn('python3', [`${PKGS}/tests/terminal.py`, '44', '120', 'pappai', 'call', w.router, 'router.terminal', '--tty'], {stdio: ['pipe', 'pipe', 'inherit']});
+  let code;
+  c.stdout.on('data', d => term.write(d));
+  c.on('close', x => { code = x; });
+  term.onData(d => c.stdin.write(d));
+  term.onBinary(d => c.stdin.write(Buffer.from(d, 'latin1')));
+  t.after(() => c.kill());
+  const lines = () => Array.from({length: term.rows}, (_, i) => term.buffer.active.getLine(term.buffer.active.viewportY + i)?.translateToString(true) ?? '');
+  const shows = async (what, ms = 10_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) if (what.test(lines().join('\n'))) return; assert.fail(`${what} did not come:\n${lines().join('\n')}\n${code}`); };
+  const click = async (text, dx = 1, dy = 0) => {
+    await shows(new RegExp(text.replace(/[^\w ]/g, '\\$&')));
+    const y = lines().findIndex(l => l.includes(text)), x = lines()[y].indexOf(text);
+    for (const end of ['M', 'm']) c.stdin.write(`\x1b[<0;${x + dx + 1};${y + dy + 1}${end}`);
+    await sleep(150);
+  };
+  const keys = async text => { c.stdin.write(text); await sleep(150); };
+
+  await shows(/tg:1 +idle/);
+  console.log(`# the terminal of the router shows its sessions after ${Math.round(performance.now() - since)} ms`);
+  await shows(/context 15 of 200k/);
+  await click('tg:1');
+  await shows(new RegExp(`telegram\\.message\\.created from ${w.bot}[^]*"text":"one"[^]*ok`));
+  await keys('from the owner'); await click('Send');
+  await shows(/▸ from the owner[^]*the summary/);
+  // The right to see the nodes brings their names, also while the terminal is open.
+  await w.own(w.router, '$.permissions.set', {permissions: [...(await w.own(w.router, '$.permissions.get')).permissions, {node: true, discover: true}]});
+  await click('Rules'); await shows(/telegram\.message\.created from bot/);
+  await click('Agents'); await shows(/first +ready/);
+  await click('first');
+  await shows(/Account: signed in/);
+  await shows(/telegram\.message\.send[^]*A test method\./);
+  await click('Settings'); await shows(/Folder/);
+  await keys('\x1b[6~');
+  await click('Size of the session', 3, 2); await keys('\x15\x0b70MB'); await keys('\x13');
+  await shows(/Saved\./);
+  assert.equal((await w.own(w.router, 'router.config.get')).config.defaults.rotate.maxSize, '70MB');
+  await keys('\x03');
+  await until('the end', () => code !== undefined);
+  assert.equal(code, 0, lines().join('\n'));
+  assert.equal(term.buffer.active.type, 'normal');
 });

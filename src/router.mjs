@@ -67,7 +67,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
   };
   const worker = key => {
     let w = workers.get(key);
-    if (!w) workers.set(key, w = new KeyWorker({key, store, config: settings, agent, changed, log}));
+    if (!w) workers.set(key, w = new KeyWorker({key, self, store, config: settings, agent, changed, log}));
     return w;
   };
   const row = key => { const r = store.key(key); if (!r) throw new MethodError('key_not_found', 'No such key'); return r; };

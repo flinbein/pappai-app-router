@@ -72,7 +72,7 @@ export function workerWorld(t, {defaults = {}, chat = {}} = {}) {
   const config = validateRouterConfig({apps: {codex: {node: 'PROFILE'}, claude: {node: 'OTHER'}}, defaults: {app: 'codex', ...defaults}});
   const changes = [], logs = [], workers = [], denied = new Set();
   const make = () => {
-    const w = new KeyWorker({key: 'k', store, config: () => config, changed: (change, data) => changes.push([change, data.session]), log: m => logs.push(m),
+    const w = new KeyWorker({key: 'k', self: 'ROUTER', store, config: () => config, changed: (change, data) => changes.push([change, data.session]), log: m => logs.push(m),
       agent: {call: agent.call, node: app => app, discard: () => { void tidy({store, call: agent.call}); }, lease: () => agent.lease, renew: async () => { agent.renewed++; }, allowed: async (app, sub) => !denied.has(`${app}:${sub.events}`)}});
     workers.push(w);
     agent.onEvent = e => w.turn(e);

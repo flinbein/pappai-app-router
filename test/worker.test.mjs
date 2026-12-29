@@ -18,6 +18,16 @@ test('the first event makes a session with the lease of the entry and starts a t
   assert.deepEqual([w.store.key('k').turn, w.changes], ['T2', [['bound', 'S1']]]);
 });
 
+for (const [chat, want] of [[{app: 'claude'}, {}], [{app: 'claude', model: 'theirs'}, {model: 'theirs'}], [{app: 'codex', effort: 'low'}, {model: 'ours', effort: 'low'}], [{}, {model: 'ours', effort: 'high'}]])
+  test(`a model of the defaults is for their APP, and one of the chat for that of the chat: ${JSON.stringify(chat)}`, async t => {
+    const w = workerWorld(t, {defaults: {model: 'ours', effort: 'high'}, chat});
+    w.store.bind('k', {app: chat.app ?? 'codex', chat});
+    w.put(1);
+    await w.tick();
+    const [{app, input: {settings: {instructions, ...settings}}}] = w.agent.calls;
+    assert.deepEqual([app, settings], [chat.app ?? 'codex', want]);
+  });
+
 test('events of one moment are one message, up to ten of one source and one batch', async t => {
   const w = workerWorld(t);
   for (let n = 1; n <= 11; n++) w.put(n);

@@ -316,9 +316,9 @@ export class KeyWorker {
   async #open(app, {chat}) {
     const {agent, config} = this.#o, {defaults} = config(), lease = agent.lease(app);
     if (!lease) throw new MethodError('lease_missing', 'The entry of this key has no lease');
-    const settings = chatSettings({...defaults, ...chat});
-    // They name a model of another provider.
-    if (app !== (chat.app ?? defaults.app)) { delete settings.model; delete settings.effort; }
+    // The model and the effort of another APP may be those of another provider.
+    const own = (from, its) => { const {model, effort, ...rest} = from; return its === undefined || app === its ? from : rest; };
+    const settings = chatSettings({...own(defaults, defaults.app), ...own(chat, chat.app ?? defaults.app)});
     settings.instructions = [service(this.#o.self), defaults.instructions, chat.instructions].filter(Boolean).join('\n\n');
     return (await this.#call(app, 'create', {lease, title: this.#key, settings})).session;
   }

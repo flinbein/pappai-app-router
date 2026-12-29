@@ -104,7 +104,7 @@ pappai call ROUTER_APP router.config.set @router.json
 
 `apps` lists the agent APPs. The router creates one lease for each and changes it with the entry. An entry that is removed has its lease suspended; its sessions wait until it returns. All keys of an entry share its lease, so **make separate entries for people who must not see each other's data**.
 
-`defaults` and `chat` of a rule hold the settings of a new session: `app`, `model`, `effort`, `instructions`, `cwd`, `project`, `skills`. Instructions of both are joined. Without `cwd` the agent loads no `AGENTS.md` and no skills.
+`defaults` and `chat` of a rule hold the settings of a new session: `app`, `model`, `effort`, `instructions`, `cwd`, `project`, `skills`. Instructions of both are joined. `model` and `effort` count only for the `app` named beside them, so a chat with another `app` gets the model of that APP. Without `cwd` the agent loads no `AGENTS.md` and no skills.
 
 A rule:
 

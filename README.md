@@ -169,6 +169,8 @@ The router opens these methods in every lease that it makes. They work only from
 
 When somebody deletes a session at its agent APP, the key stays with its waiting events and subscriptions, and the next event opens a new session. The turn that ran is over: its events are not sent again. With the first events the agent gets `"handoff": null`, which says that an earlier history is lost. To start anew on purpose, use `router.sessions.clear`.
 
+While a person has a session of Claude open in `claude.terminal`, nothing else can work in it. The events of its key wait and are delivered when the terminal is closed. Until then the session is not replaced, and `router.sessions.switch` answers `agent.session_in_use`.
+
 ## What can get lost
 
 - Events that come while the APP is stopped or restarts on command, and after a crash those that pappai sends before it notices the end of the process. That is usually a few milliseconds, on a busy disk it can be seconds. Once the router has got an event, it is stored and survives a crash.

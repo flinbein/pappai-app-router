@@ -258,7 +258,8 @@ export function createRouter({runtime, self, config, store, log = m => console.e
         else {
           const r = typeof data?.session === 'string' ? store.keyOf(data.session) : null;
           if (r && from.includes(r.session === data.session ? r.app : r.nextApp)) {
-            if (name === 'agent.session.turn') worker(r.key).turn(data); else if (name === 'agent.sessions.changed' && data.change === 'deleted') worker(r.key).gone(data.session);
+            if (name === 'agent.session.turn') worker(r.key).turn(data);
+            else if (name === 'agent.sessions.changed') { if (data.change === 'deleted') worker(r.key).gone(data.session); else worker(r.key).updated(data.session); }
           }
         }
       }

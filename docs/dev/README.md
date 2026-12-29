@@ -26,6 +26,8 @@
 
 **`agent.busy` means two things.** With `data.turn` somebody else's turn runs in the session, and the loop waits for its end. Without it the account is full; the router does not see the turns of others end, so it asks again.
 
+**A session may be open in a terminal,** and Claude Code lets nobody else work in it then: `agent.session_in_use`. The events wait, and `agent.sessions.changed` of the closing ends the pause; without it the loop asks again after a minute at most. Rotation and `switch` look at `window` of the session first, because they delete it at the end. `clear` without `handoff` does not ask: its caller wants the session gone.
+
 **Ends of turns can be missed.** `ended` may come before the answer to `send`, so the last ends are remembered. An end that nobody told about is found with `agent.session.turn.get`, once a minute and at every start.
 
 **Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` leaves it and begins again from the old session. A command that deletes the key's session ends a rotation that is under way, and so do ten minutes.

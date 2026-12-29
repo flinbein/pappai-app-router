@@ -275,3 +275,46 @@ test('a summary takes the place of the mark', async t => {
   w.put(2); await w.tick();
   assert.deepEqual(marks(w), [undefined, 'Hi', 'SUMMARY', undefined]);
 });
+
+test('while a person has the session open in a terminal its events wait, and go when it is closed', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick(); w.agent.end('S1'); await w.tick();
+  w.agent.sessions.get('S1').window = true;
+  w.put(2); await w.tick();
+  const calls = w.agent.calls.length;
+  assert.deepEqual([w.worker.problem.code, w.store.count('k'), w.session()], ['agent.session_in_use', 1, 'S1']);
+  w.worker.updated('S1');
+  await w.tick(0);
+  assert.equal(w.agent.calls.length, calls + 1, 'it is still open');
+  w.agent.sessions.get('S1').window = false;
+  w.worker.updated('other');
+  await w.tick(0);
+  assert.equal(w.agent.calls.length, calls + 1);
+  w.worker.updated('S1');
+  await w.tick(0);
+  assert.deepEqual([w.worker.problem, w.sent().at(-1), w.store.count('k')], [null, [2], 0]);
+  assert.ok(!w.agent.inputs().at(-1).includes('repeated'));
+});
+
+test('without news of the end of a window the key asks again', async t => {
+  const w = workerWorld(t);
+  w.put(1); await w.tick(); w.agent.end('S1'); await w.tick();
+  w.agent.sessions.get('S1').window = true;
+  w.put(2); await w.tick();
+  w.agent.sessions.get('S1').window = false;
+  await w.tick(1000);
+  assert.deepEqual([w.sent(), w.worker.problem], [[[1], [2], [2]], null], 'refused once');
+});
+
+test('a session that is open in a terminal is neither renewed, compacted nor switched', async t => {
+  const w = workerWorld(t, {defaults: {rotate: {maxTokens: 5}}});
+  w.put(1); await w.tick();
+  w.agent.sessions.get('S1').window = true;
+  w.agent.end('S1'); await w.tick();
+  assert.deepEqual([w.worker.problem.code, w.agent.named('handoff').length, w.session()], ['agent.session_in_use', 0, 'S1']);
+  await assert.rejects(w.worker.switchTo('claude'), {code: 'agent.session_in_use'});
+  assert.ok(w.agent.sessions.has('S1'));
+  w.agent.sessions.get('S1').window = false;
+  w.worker.updated('S1'); await w.tick(0); await w.tick(0);
+  assert.equal(w.agent.named('handoff').length, 1);
+});

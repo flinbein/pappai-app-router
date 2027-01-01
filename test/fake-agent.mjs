@@ -21,10 +21,10 @@ export function fakeAgent() {
     fail: (method, e, times = 1) => { for (let i = 0; i < times; i++) fails.push([method, e]); },
     inputs: () => calls.filter(c => c.method === 'send').map(c => c.input.input),
     named: name => calls.filter(c => c.method === name),
-    end(session, status = 'completed') {
+    end(session, status = 'completed', reason) {
       const s = sessions.get(session), {turn} = s;
       s.turn = null; s.turns.set(turn, status);
-      agent.onEvent({session, turn, state: 'ended', status});
+      agent.onEvent({session, turn, state: 'ended', status, ...(reason ? {error: reason} : {})});
     },
     async offer(from, session, to) {
       calls.push({app: from, method: 'offer', input: {session, to}});

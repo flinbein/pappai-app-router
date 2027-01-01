@@ -269,3 +269,17 @@ test('an APP without transfer gets a summary, and clear tells nothing of it', as
   assert.deepEqual(await finish(w.call('router.sessions.switch', {key: 'tg:5', app: 'claude'})), {transfer: 'handoff'});
   assert.deepEqual(await finish(w.call('router.sessions.clear', {key: 'tg:5', handoff: true})), {});
 });
+
+test('a model that the agent does not list is taken with a warning', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  w.agent.end(w.store.key('tg:5').session); await flush();
+  w.state.models = [{id: 'luna'}];
+  const change = model => w.call('router.sessions.switch', {key: 'tg:5', app: 'codex', model});
+  assert.deepEqual(await change('luna'), {});
+  const {warnings} = await change('lunna');
+  assert.deepEqual([warnings.length, warnings[0].field, warnings[0].code], [1, '/model', 'model_not_listed']);
+  assert.equal(w.store.key('tg:5').chat.model, 'lunna');
+  w.state.models = null;
+  assert.deepEqual(await change('any'), {}, 'nobody knows');
+});

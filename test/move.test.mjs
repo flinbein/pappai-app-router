@@ -12,7 +12,7 @@ async function moving(t, formats, options) {
   return w;
 }
 const next = w => w.store.key('k').next;
-const end = async (w, session, status) => { w.agent.end(session, status); await w.tick(0); };
+const end = async (w, session, status, reason) => { w.agent.end(session, status, reason); await w.tick(0); };
 const last = w => JSON.parse(w.agent.inputs().at(-1));
 const tried = w => w.agent.named('move').map(c => c.input.format);
 
@@ -44,13 +44,13 @@ test('what the new APP refuses goes with less', async t => {
   await w.tick(0);
   assert.deepEqual(tried(w), ['codex/openai', 'history']);
   const second = next(w);
-  await end(w, second, 'failed');
+  await end(w, second, 'failed', 'Your input exceeds the context window of this model.');
   await w.tidy();
   assert.equal(w.agent.sessions.has(second), false, 'the one that did not answer is gone');
   assert.deepEqual(last(w), {handoff: 'SUMMARY'});
   await end(w, next(w));
   assert.deepEqual(await done, {transfer: 'handoff'});
-  assert.deepEqual(w.logs, ['a session did not move whole: invalid_package', 'a session did not move with its history: handoff_failed']);
+  assert.deepEqual(w.logs, ['a session did not move whole: invalid_package', 'a session did not move with its history: not_taken']);
 });
 
 test('an entry may allow less', async t => {
@@ -68,7 +68,7 @@ test('a summary is enough: nobody asks what could go over', async t => {
   await end(w, next(w)); await done;
 });
 
-for (const code of ['pappai.not_found', 'pappai.permission_denied', 'method_not_found']) test(`an APP that cannot give its sessions away (${code}) gives a summary`, async t => {
+for (const code of ['pappai.not_found', 'pappai.permission_denied', 'not_supported']) test(`an APP that cannot give its sessions away (${code}) gives a summary`, async t => {
   const w = await moving(t, ['full']);
   w.agent.fail('offer', error(code));
   const done = w.worker.switchTo('claude');
@@ -90,10 +90,10 @@ test('a session over the limits of the new entry would be replaced at once: it g
 });
 
 test('an APP that is only away keeps the key where it is', async t => {
-  for (const method of ['offer', 'move']) await t.test(method, async t => {
+  for (const method of ['offer', 'move']) for (const code of ['account_unavailable', 'pappai.app_stopped', 'closed', 'agent.provider_restarted']) await t.test(`${method} ${code}`, async t => {
     const w = await moving(t, ['full', 'history']);
-    w.agent.fail(method, error('account_unavailable'));
-    await assert.rejects(w.worker.switchTo('claude', {model: 'opus'}), {code: 'account_unavailable'});
+    w.agent.fail(method, error(code));
+    await assert.rejects(w.worker.switchTo('claude', {model: 'opus'}), {code});
     assert.deepEqual([w.store.key('k').app, w.session(), next(w), w.store.key('k').chat, w.agent.named('handoff').length], ['codex', 'S1', null, {}, 0]);
   });
 });
@@ -187,8 +187,8 @@ test('without a model the key keeps its own for the way back', async t => {
 
 test('another model in the same APP changes only the model', async t => {
   const w = await moving(t, ['full'], {chat: {effort: 'high'}});
-  w.agent.fail('settings.set', error('pappai.invalid_input'));
-  await assert.rejects(w.worker.switchTo('codex', {model: 'nope'}), {code: 'pappai.invalid_input'});
+  w.agent.fail('settings.set', error('agent.session_in_use'));
+  await assert.rejects(w.worker.switchTo('codex', {model: 'nope'}), {code: 'agent.session_in_use'});
   assert.deepEqual(w.store.key('k').chat, {effort: 'high'});
   assert.deepEqual(await w.worker.switchTo('codex', {model: 'luna'}), {});
   assert.deepEqual([w.session(), w.agent.sessions.get('S1').settings.model, w.store.key('k').chat], ['S1', 'luna', {effort: 'high', app: 'codex', model: 'luna'}]);
@@ -201,4 +201,57 @@ test('a key without a session takes the APP and the model for the next one', asy
   w.put(1); await w.tick();
   const made = w.agent.sessions.get(w.session());
   assert.deepEqual([made.app, made.settings.model], ['claude', 'opus']);
+});
+
+// ---- A turn that fails says little about the session
+
+test('a service turn that fails once is asked again in the same session', async t => {
+  const w = await moving(t, ['full', 'history']), done = w.worker.switchTo('claude');
+  await w.tick(0);
+  const made = next(w);
+  await end(w, made, 'failed', 'The application restarted during the turn');
+  assert.deepEqual([next(w), w.agent.sessions.has('S1')], [made, true]);
+  await w.tick(10_000);
+  await end(w, made);
+  assert.deepEqual(await done, {transfer: 'full'});
+  assert.deepEqual([w.session(), tried(w).length, w.agent.named('send').filter(c => c.input.session === made).length], [made, 1, 2]);
+});
+
+test('a service turn that goes on failing ends the move, and nothing is lost', async t => {
+  const w = await moving(t, ['full', 'history']), done = assert.rejects(w.worker.switchTo('claude'), e => e.code === 'move_failed' && /overloaded/.test(e.message));
+  await w.tick(0);
+  const made = next(w);
+  for (const pause of [10_000, 60_000, 0]) { await end(w, made, 'failed', 'The provider is overloaded'); await w.tick(pause); }
+  await done; await w.tidy();
+  assert.deepEqual([w.store.key('k').app, w.session(), next(w), w.agent.sessions.has(made), w.agent.named('handoff').length], ['codex', 'S1', null, false, 0]);
+  w.put(2); await w.tick();
+  assert.equal(w.agent.named('send').at(-1).input.session, 'S1');
+});
+
+test('a delete does not wait for the pause before the next try', async t => {
+  const w = await moving(t, ['full']), done = assert.rejects(w.worker.switchTo('claude'), {code: 'superseded'});
+  await w.tick(0);
+  await end(w, next(w), 'failed', 'busy');
+  await Promise.all([w.worker.remove(), done]); await w.tidy();
+  assert.equal(w.agent.sessions.size, 0);
+});
+
+test('a delete does not wait for the first answer of the old agent', async t => {
+  const w = await moving(t, ['full']), held = Promise.withResolvers();
+  w.agent.fail('get', () => held.promise);
+  const done = assert.rejects(w.worker.switchTo('claude'), {code: 'superseded'});
+  await flush();
+  await Promise.all([w.worker.remove(), done]);
+  held.resolve(); await w.tidy();
+  assert.deepEqual([w.agent.sessions.size, tried(w).length], [0, 0]);
+});
+
+test('an earlier loss is still told after a move', async t => {
+  const w = await moving(t, ['full']);
+  w.store.bind('k', {lost: 1});
+  const done = w.worker.switchTo('claude');
+  await w.tick(0); await end(w, next(w)); await done;
+  w.put(2); await w.tick();
+  assert.equal(last(w).handoff, null);
+  assert.equal(w.store.key('k').lost, 0);
 });

@@ -206,9 +206,12 @@ export function createRouter({runtime, self, config, store, callStreams = startC
     },
     'router.sessions.subscriptions.delete': input => exclusive(() => dropSubscription(input.key, input.id, 'No such subscription of this key')),
     'router.sessions.clear': ({key, handoff}) => command(key, async w => { await w.clear({handoff}); }),
-    'router.sessions.switch': ({key, app, model}) => {
+    'router.sessions.switch': async ({key, app, model}) => {
       if (!Object.hasOwn(settings().apps, app)) throw new MethodError('app_not_found', 'No such entry in `apps`');
-      return command(key, w => w.switchTo(app, {model}));
+      // An agent APP takes any name, and its list need not be whole.
+      const listed = model === undefined ? null : await runtime.call(nodeOf(app), 'agent.models', {}).then(({models}) => models.some(m => m.id === model), () => null);
+      const result = await command(key, w => w.switchTo(app, {model}));
+      return listed === false ? {...result, warnings: [{field: '/model', code: 'model_not_listed', hint: `The agent does not list the model ${JSON.stringify(model)}. If its turns fail, choose another one: see agent.models`}]} : result;
     },
     'router.sessions.delete': ({key}) => command(key, async w => { await w.remove(); w.close(); if (workers.get(key) === w) workers.delete(key); }),
     'router.chat.send': ({key, text, chat}) => {

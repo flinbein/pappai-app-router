@@ -167,11 +167,11 @@ A session that is no longer needed is deleted when its APP can be reached; until
 | `history` | other agents and providers | also the reasoning of the model and pictures |
 | `handoff` | nothing else works, or the session is over `maxTokens` or `maxSize` of the new entry | everything but a summary |
 
-When one way fails, the router takes the next and writes the reason to its log. An agent that is only away ends the move with an error, and the key stays where it is. The new session first learns in a short turn that it has moved; then the old one is deleted. Events wait meanwhile.
+The new session first learns in a short turn that it has moved; then the old one is deleted. Events wait meanwhile. When the new APP or its provider does not take the session itself, for example because it is too long for the model, the router takes the next way and writes that to its log. After any other failure it asks twice more within about a minute, and then the move ends with an error: the key and its session stay where they are. To let only a summary go over, set `"transfer": "handoff"` on the new entry.
 
 **The history holds everything that the agent has read, and the new agent and its provider get it,** also what the lease of the new entry does not open. Set `"transfer": "handoff"` on an entry that must not get it. Subscriptions that the new lease does not allow are deleted.
 
-`model` holds for this key from now on, also after a rotation. With the present `app` only the model changes and the session stays. Without `model` the key takes the usual one of the new agent.
+`model` holds for this key from now on, also after a rotation. With the present `app` only the model changes and the session stays. Without `model` the key takes the one that it had in the new entry before, or the usual one of the agent. A model that the agent does not list is taken with a warning in `warnings`.
 
 ### What the agent can do
 

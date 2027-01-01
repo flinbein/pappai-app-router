@@ -11,7 +11,7 @@ const data = {type: 'object', properties: {chat: {type: 'integer'}, message: {ty
 const FEATURES = {BOT: {'$.node.get': {type: 'method'}, 'msg.new': {type: 'event', description: 'A new message.', schema: {data}}, 'msg.edited': {type: 'event', schema: {data}}, 'msg.send': {type: 'method', description: 'Send a message.', schema: {input: {type: 'object', properties: {chat: {type: 'integer'}, text: {type: 'string'}}}}}}};
 const KEYS = {own: [{name: 'project', root: '/workspace/project', mode: 'RW'}, {name: 'code', root: '/workspace/code', mode: 'R'}], received: [{origin: '~', key: 'workspace', root: '/workspace', mode: 'RW', opened: null}]};
 
-async function world(t, {config = CONFIG, size, before = () => {}, keys = KEYS, help = async node => FEATURES[node] ?? {}, nodes = () => NODES} = {}) {
+async function world(t, {models = null, config = CONFIG, size, before = () => {}, keys = KEYS, help = async node => FEATURES[node] ?? {}, nodes = () => NODES} = {}) {
   const r = await setup(t, config), log = [];
   await before(r);
   const api = {
@@ -20,7 +20,7 @@ async function world(t, {config = CONFIG, size, before = () => {}, keys = KEYS, 
     own: async (method, input = {}) => { log.push([method, input]); return structuredClone(await r.call(method, structuredClone(input))); },
     call: async (node, method) => {
       if (method === '$.files.state') { if (!keys) throw error('pappai.permission_denied'); return keys; }
-      if (method === 'agent.models') return {models: [{id: 'big', name: 'Big', isDefault: true, efforts: ['low', 'high']}, {id: 'small', name: 'Small', efforts: ['low']}]};
+      if (method === 'agent.models') { await models; return {models: [{id: 'big', name: 'Big', isDefault: true, efforts: ['low', 'high']}, {id: 'small', name: 'Small', efforts: ['low']}]}; }
       throw error('pappai.permission_denied');
     },
     nodes: async () => nodes(), help, folders: async path => ({'/': ['workspace'], '/workspace': ['code', 'project']})[path] ?? [],
@@ -146,6 +146,19 @@ test('a session moves to another agent and model, and the form tells how', async
   w.r.agent.end(w.r.store.key('tg:5').next);
   await w.until(/Moved to claude with its history/);
   assert.deepEqual(w.log.find(([m]) => m === 'router.sessions.switch')[1], {key: 'tg:5', app: 'claude', model: 'small'});
+});
+
+test('a model that was typed before the list came stays in sight', async t => {
+  const list = Promise.withResolvers(), w = await world(t, {models: list.promise, before: async r => { await r.message(5); r.agent.end('S1'); await flush(); }});
+  await w.until(/tg:5/);
+  await w.click('tg:5');
+  await w.until(/codex · idle/);
+  await w.press('chat:move');
+  await w.fill('move:model', 'op');
+  list.resolve();
+  await w.until(/│ op /);
+  await sleep(60);
+  assert.match(await w.frame(), /│ op .*▾/);
 });
 
 test('the same agent goes on with another model', async t => {

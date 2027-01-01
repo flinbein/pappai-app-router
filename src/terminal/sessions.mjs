@@ -152,7 +152,7 @@ export function sessionPages(app) {
     shell().refresh();
   }
   /** Commands that wait for a summary take a minute: the page stays usable. */
-  const command = async (text, method, input, done) => { const mine = chat, result = await app.act(text, () => api.own(method, {key: mine.key, ...input})); if (result) shell().note(typeof done === 'function' ? done(result) : done); if (chat === mine) await readChat().catch(() => {}); };
+  const command = async (text, method, input, done) => { const mine = chat, result = await app.act(text, () => api.own(method, {key: mine.key, ...input})); if (result) { const warning = result.warnings?.[0]?.hint, said = typeof done === 'function' ? done(result) : done; shell().note(warning ? `${said} ${clean(warning)}.` : said, warning ? 'warn' : undefined); } if (chat === mine) await readChat().catch(() => {}); };
 
   /** Another agent, or another model of the same one. */
   function movePage(ui, page) {
@@ -160,6 +160,7 @@ export function sessionPages(app) {
     const back = () => { mine.moving = null; shell().refresh('chat:move'); };
     ui.text(page, clean(mine.key), {fg: theme.text, wrapMode: 'word', marginBottom: 1});
     ui.dropdown(page, {key: 'move:app', label: 'Agent', value: moving.app, options: apps().map(name => ({name: name === state?.app ? `${name} · now` : name, value: name})), onChange: v => { Object.assign(moving, {app: v, model: ''}); readModels(mine); shell().refresh('move:app'); }});
+    if (options.length && moving.model && !options.some(o => o.value === moving.model)) options.push({name: clean(moving.model), value: moving.model, description: 'Not in the list of the agent'});
     const model = {key: 'move:model', label: 'Model', value: moving.model}, usual = same ? 'As it is' : 'The usual one';
     if (options.length) ui.dropdown(page, {...model, options: [{name: usual, value: ''}, ...options], onChange: v => { moving.model = v; shell().refresh('move:model'); }}); else ui.input(page, {...model, placeholder: usual, onInput: v => { moving.model = v.trim(); }});
     ui.text(page, same ? 'Only the model changes: the session stays.' : 'As much of the session goes over as both agents allow: everything, or its messages and actions, or a summary. The new agent and its provider get what the present one has read. Subscriptions that the new agent may not have are deleted.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});

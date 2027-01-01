@@ -30,6 +30,7 @@ export async function setup(t, config = CONFIG, before = () => {}) {
       if (method === '$.new.lease') { const id = `L${leases.size + 1}`; leases.set(id, {suspended: false}); return {id}; }
       if (method === '$.lease.get') { if (!leases.has(node)) throw error('pappai.not_found'); return leases.get(node); }
       if (method === 'agent.status') return {account: {state: 'ok', email: 'x@example.com'}, ...(transfer.status[node] ? {transfer: transfer.status[node]} : {})};
+      if (method === 'agent.models') { if (!state.models) throw error('pappai.permission_denied'); return {models: state.models}; }
       if (method === 'agent.session.export') { if (!transfer.offer) throw error('pappai.not_found'); return transfer.offer; }
       if (method.startsWith('$.')) return {};
       return agent.call(apps[node], method, input);

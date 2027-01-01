@@ -8,6 +8,8 @@ const NAME = /^[\w-]{1,64}$/;
 const ACTIONS = {absent: ['enqueue', 'ignore'], pending: ['enqueue', 'replace', 'remove', 'ignore'], processing: ['enqueue', 'steer', 'ignore']};
 export const TRACK = {absent: 'enqueue', pending: 'enqueue', processing: 'steer'};
 const ROTATE = {maxTokens: 200000, maxSize: '50MB', maxAge: '7d'};
+/** How much of a session may come to another APP, the most complete first. */
+export const LEVELS = ['full', 'history', 'handoff'];
 const SETTINGS = ['model', 'effort', 'instructions', 'cwd', 'project', 'skills'];
 const UNITS = {m: 60e3, h: 3600e3, d: 86400e3};
 
@@ -57,6 +59,9 @@ function checkRotate(value, path) {
 /** The limits for the sessions of an entry. */
 export const rotateOf = ({apps, defaults}, app) => ({...defaults.rotate, ...(Object.hasOwn(apps, app) ? apps[app].rotate : {})});
 
+/** What to try, in this order, for a session that moves to an entry. */
+export const levelsOf = ({apps}, app) => LEVELS.slice(LEVELS.indexOf(apps[app]?.transfer ?? 'full'));
+
 /** Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field. */
 export function validateRouterConfig(value) {
   const {apps = {}, defaults = {}, rules = []} = fields(value, '', ['apps', 'defaults', 'rules']);
@@ -64,9 +69,10 @@ export function validateRouterConfig(value) {
   for (const [name, entry] of Object.entries(apps)) {
     const path = `/apps/${name}`;
     if (!NAME.test(name)) fail(path, 'a name has letters, digits, - and _');
-    fields(entry, path, ['node', 'lease', 'rotate']);
+    fields(entry, path, ['node', 'lease', 'rotate', 'transfer']);
     text(entry.node, `${path}/node`);
     if (entry.rotate !== undefined) checkRotate(entry.rotate, `${path}/rotate`);
+    if (entry.transfer !== undefined && !LEVELS.includes(entry.transfer)) fail(`${path}/transfer`, `expected ${LEVELS.join(', ')}`);
     // pappai itself checks the rules, keys and exec when the lease is made.
     fields(entry.lease ?? {}, `${path}/lease`, ['rpc', 'files', 'exec']);
     if (entry.lease?.rpc !== undefined && !Array.isArray(entry.lease.rpc)) fail(`${path}/lease/rpc`, 'expected a list of rules');

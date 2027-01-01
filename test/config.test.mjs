@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseAge, rotateOf, validateRouterConfig } from '../src/config.mjs';
+import { levelsOf, parseAge, rotateOf, validateRouterConfig } from '../src/config.mjs';
 import { render } from '../src/template.mjs';
 
 const lease = {rpc: [{node: 'BOT', methods: 'telegram.message.send'}], files: {open: ['workspace']}, exec: true};
@@ -37,7 +37,13 @@ test('an entry changes the limits for its own sessions', () => {
   assert.deepEqual(rotateOf(valid, 'gone'), {maxTokens: 100000, maxSize: '50MB', maxAge: '7d'});
 });
 
+test('an entry says how much of a session may come to it', () => {
+  const at = transfer => { const c = example(); if (transfer) c.apps.codex.transfer = transfer; return levelsOf(validateRouterConfig(c), 'codex'); };
+  assert.deepEqual([at(), at('full'), at('history'), at('handoff')], [['full', 'history', 'handoff'], ['full', 'history', 'handoff'], ['history', 'handoff'], ['handoff']]);
+});
+
 test('a wrong field is named by its path', () => {
+  for (const wrong of ['all', null, 'constructor']) rejects(c => { c.apps.codex.transfer = wrong; }, '/apps/codex/transfer');
   rejects(c => { c.extra = 1; }, '/extra');
   rejects(c => { delete c.apps.codex.node; }, '/apps/codex/node');
   rejects(c => { c.apps['a b'] = c.apps.codex; }, '/apps/a b');

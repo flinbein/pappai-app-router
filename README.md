@@ -47,7 +47,7 @@ pappai call ROUTER_APP router.terminal --tty
 
 | Page | |
 | --- | --- |
-| Sessions | the keys with their state, context and size. Open one to read its history, write to the agent, interrupt the turn, renew, clear, move or delete the session |
+| Sessions | the keys with their state, context and size. Open one to read its history, write to the agent, interrupt the turn, renew, clear or delete the session, go on with another agent or model |
 | Subscriptions | the events that agents have subscribed their sessions to |
 | Agents | `apps`: the APP, what its agents may call and hear, their folders and programs, limits of their own |
 | Rules | events, conditions, keys, instructions |
@@ -106,6 +106,8 @@ pappai call ROUTER_APP router.config.set @router.json
 
 `defaults` and `chat` of a rule hold the settings of a new session: `app`, `model`, `effort`, `instructions`, `cwd`, `project`, `skills`. Instructions of both are joined. `model` and `effort` count only for the `app` named beside them, so a chat with another `app` gets the model of that APP. Without `cwd` the agent loads no `AGENTS.md` and no skills.
 
+`transfer` of an entry in `apps` says how much of a session may come to it from another agent: `"full"` (default), `"history"` or `"handoff"`, see [Another agent](#another-agent).
+
 A rule:
 
 | Field | Meaning |
@@ -149,11 +151,27 @@ Tokens often run out before megabytes. For long sessions raise `maxTokens` too, 
 | `router.sessions.subscriptions.list({key?})`, `router.sessions.subscriptions.delete({key, id})` | what agents have subscribed to |
 | `router.chat.send({key, text})` | write to the agent yourself; a new key gets a session |
 | `router.sessions.clear({key, handoff?})` | start anew: without `handoff` the history and the subscriptions of the agent go, with it a summary and the subscriptions stay |
-| `router.sessions.switch({key, app})` | go on with another agent APP |
+| `router.sessions.switch({key, app, model?})` | go on with another agent or another model, see [Another agent](#another-agent) |
 | `router.sessions.delete({key})` | delete the key with its session and queue |
 | `router.status` | the agent APPs, waiting keys and missing permissions |
 
 A session that is no longer needed is deleted when its APP can be reached; until then `router.status` counts it as `undeleted`.
+
+### Another agent
+
+`router.sessions.switch({key, app, model?})` leads the session of a key to another entry of `apps`; `app` is the name of the entry. As much goes over as both APPs allow, and the answer says what it was:
+
+| `transfer` | When | What stays behind |
+| --- | --- | --- |
+| `full` | the same kind of agent at the same provider | the instructions |
+| `history` | other agents and providers | also the reasoning of the model and pictures |
+| `handoff` | nothing else works, or the session is over `maxTokens` or `maxSize` of the new entry | everything but a summary |
+
+When one way fails, the router takes the next and writes the reason to its log. An agent that is only away ends the move with an error, and the key stays where it is. The new session first learns in a short turn that it has moved; then the old one is deleted. Events wait meanwhile.
+
+**The history holds everything that the agent has read, and the new agent and its provider get it,** also what the lease of the new entry does not open. Set `"transfer": "handoff"` on an entry that must not get it. Subscriptions that the new lease does not allow are deleted.
+
+`model` holds for this key from now on, also after a rotation. With the present `app` only the model changes and the session stays. Without `model` the key takes the usual one of the new agent.
 
 ### What the agent can do
 

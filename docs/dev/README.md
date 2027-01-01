@@ -32,6 +32,12 @@
 
 **Rotation keeps the summary in memory.** The new session is written down as `next` before it reads the summary. A process that starts with a `next` leaves it and begins again from the old session. A command that deletes the key's session ends a rotation that is under way, and so do ten minutes.
 
+**A move is a rotation with another beginning.** `switch` asks the old APP what it can give and the new one what it takes, and leads `agent.session.export` into `agent.session.import` through two calls of the `pappai` program, because a session does not fit into an answer. The package only passes through. The new session is `next` like that of a rotation, and the old one is deleted last, so a failure at any point leaves the key where it was.
+
+**A level that fails gives way to the next,** unlike in the terminals of the agents, where a person is asked: here nobody may be there, and a summary is better than a key that stands still. What is only temporary ends the move instead, because a summary would fail too or lose the history for nothing. `permission_denied` counts as a refusal: a router that may use only the older methods keeps its handoff. The window of the new model is not known before its first turn, so the limits of `rotate` decide what is too large; a history that still does not fit fails that turn.
+
+**A model that `switch` names is written to `chat` of the key with its `app`,** so it outlives a rotation. Without one `chat` stays as it was, and a key that comes back finds its earlier model.
+
 **A lost history is told once.** The mark `lost` of a key is set when its session goes without a summary: somebody deleted it, its lease is gone, or it was full and could not hand over. The next message with events carries `"handoff": null`; only when the agent has accepted that is the mark taken away. A text of the owner goes as it is, so it leaves the mark. `clear` removes it, because its caller wants to start from nothing. An agent APP interrupts the running turn before it deletes the session, so the router takes these events as done: whoever deletes a working session wants the work to stop.
 
 **Rules of the owner need no check against the lease,** subscriptions of agents do: `checkPermissions` with `as: LEASE` for every event, with its data.

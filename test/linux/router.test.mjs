@@ -27,6 +27,7 @@ async function world(t, {rotate} = {}) {
     const text = JSON.parse(last).content?.at(-1).text ?? '';
     let m; try { m = JSON.parse(text); } catch { return {text: 'the summary'}; }
     inputs.push(m);
+    if (m.moved && gate.moves) await (gate.hold ??= Promise.withResolvers()).promise;
     const say = m.events?.at(-1).data.message?.text ?? '';
     if (say === 'hold') await (gate.hold ??= Promise.withResolvers()).promise;
     return say.startsWith('run ') ? {call: {name: 'exec_command', args: {cmd: say.slice(4), yield_time_ms: 20_000}}} : {text: 'ok'};
@@ -78,7 +79,7 @@ async function world(t, {rotate} = {}) {
   // Sessions belong to who gave their lease, so their owner here is the router.
   const agent = (node, name, input = {}) => new Promise((resolve, reject) => execFile('pappai', ['--as', router, 'call', node, `agent.session.${name}`, JSON.stringify(input)],
     (e, out, err) => e ? reject(new Error(err || out)) : resolve(JSON.parse(out))));
-  return {...w, dir, own, must, agent, bot, router, first, second, config, inputs, gate, emit,
+  return {...w, dir, own, must, agent, bot, router, first, second, config, provider, inputs, gate, emit,
     say: (chatId, text) => emit('telegram.message.created', {chatId, message: {messageId: ++n, outgoing: false, text}}),
     replies: () => w.owner.out.filter(m => m.params?.name === 'telegram.message.created' && m.params.data.message.outgoing).map(m => m.params.data),
     state: async chatId => (await own(router, 'router.sessions.list')).sessions.find(s => s.key === `tg:${chatId}`),
@@ -174,6 +175,52 @@ test('a session is renewed and moved with its context', async t => {
   assert.deepEqual([(await w.agent(w.first, 'list')).sessions.length, (await w.agent(w.second, 'list')).sessions.length], [0, 1]);
   await w.own(w.router, 'router.sessions.delete', {key: 'tg:1'});
   assert.equal((await w.agent(w.second, 'list')).sessions.length, 0);
+});
+
+test('a session moves whole, or with its history where no more is allowed', async t => {
+  const w = await world(t), move = app => w.own(w.router, 'router.sessions.switch', {key: 'tg:1', app}), asked = () => JSON.stringify(w.provider.requests.at(-1));
+  await w.say('1', 'run echo pel$((40 + 2))ican');
+  const {session} = await w.idle('1');
+  assert.deepEqual(await move('second'), {transfer: 'full'});
+  assert.match(asked(), /pel42ican[^]*moved/, 'the model of the new agent sees what the earlier one has read');
+  const moved = await w.idle('1');
+  assert.deepEqual([moved.app, moved.session !== session], ['second', true]);
+  assert.deepEqual([(await w.agent(w.first, 'list')).sessions.length, (await w.agent(w.second, 'list')).sessions.length], [0, 1]);
+  // It works with the lease of its new entry, and the router knows it.
+  await w.say('1', `run pappai call ${w.router} router.agent.me '{}' > ${w.dir}/me.txt 2>&1`);
+  await until('the turn', () => w.seen().length === 2); await w.idle('1');
+  const me = JSON.parse(readFileSync(`${w.dir}/me.txt`, 'utf8'));
+  assert.deepEqual([me.key, me.app, me.session], ['tg:1', 'second', moved.session]);
+  const {config} = await w.own(w.router, 'router.config.get');
+  await w.own(w.router, 'router.config.set', {config: {...config, apps: {...config.apps, first: {...config.apps.first, transfer: 'history'}}}});
+  assert.deepEqual(await move('first'), {transfer: 'history'});
+  assert.match(asked(), /pel42ican[^]*moved/);
+  assert.deepEqual(w.inputs.filter(m => m.moved).map(m => m.moved), ['full', 'history']);
+  await w.say('1', 'after'); await until('the message', () => w.seen().includes('after')); await w.idle('1');
+});
+
+test('a move that does not come to its end leaves one session or none', async t => {
+  const w = await world(t), count = async node => (await w.agent(node, 'list')).sessions.length, move = () => w.own(w.router, 'router.sessions.switch', {key: 'tg:1', app: 'second'});
+  await w.say('1', 'one');
+  const {session} = await w.idle('1');
+  // The other agent is away.
+  await w.own(w.second, '$.lifecycle.stop');
+  await assert.rejects(move());
+  assert.deepEqual([(await w.state('1')).app, (await w.state('1')).session], ['first', session]);
+  await w.own(w.second, '$.lifecycle.start');
+  // The router dies while the new session reads.
+  w.gate.moves = true;
+  const cut = move().catch(() => {});
+  await until('the new session', () => w.inputs.some(m => m.moved));
+  await w.own(w.router, '$.lifecycle.restart'); await cut;
+  await until('the new one is gone', async () => await count(w.second) === 0);
+  assert.equal((await w.state('1')).session, session);
+  // The key is deleted while the new session reads.
+  const seen = w.inputs.length, over = move().catch(() => {});
+  await until('the new session', () => w.inputs.length > seen);
+  await w.own(w.router, 'router.sessions.delete', {key: 'tg:1'}); await over;
+  await until('both are gone', async () => await count(w.first) + await count(w.second) === 0);
+  assert.equal(execFileSync('sh', ['-c', 'pgrep -f "[a]gent.session.(ex|im)port" || true']).toString(), '');
 });
 
 test('an agent hears of a limit, looks at its session and renews it', async t => {

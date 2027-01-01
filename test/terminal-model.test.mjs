@@ -8,7 +8,7 @@ const CONFIG = {
   apps: {
     codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT', methods: {'msg.send': {properties: {chatId: {enum: [CHAT]}}}}, events: {'msg.reaction': strict}}, {node: 'CRON', methods: ['add', 'list'], events: true}, {node: ['A', 'B'], methods: '**', deny: true}],
       files: {open: [{origin: '..', key: 'project', action: 'open'}, {origin: '~', key: 'workspace', action: 'open-r'}]}, exec: {network: false}}, rotate: {maxSize: '100MB', renewFrom: 0.335}},
-    claude: {node: 'OTHER', lease: {files: true}}, bare: {node: 'BARE'}, empty: {node: 'E', lease: {}},
+    claude: {node: 'OTHER', transfer: 'history', lease: {files: true}}, bare: {node: 'BARE'}, empty: {node: 'E', lease: {}},
   },
   defaults: {app: 'codex', cwd: '/workspace', project: {skills: false}, skills: ['/s'], instructions: ' as it is\n', rotate: {maxTokens: 200000, maxSize: '50MB', maxAge: '7d'}},
   rules: [
@@ -115,4 +115,13 @@ test('a path of an error leads to its field', () => {
   assert.deepEqual(['/apps/codex', '/apps/codex/lease/rpc/0', '/apps/codex/lease/rpc/2', '/apps/codex/rotate/maxAge', '/apps/no', '/rules', '/rules/0/chat/app', '/rules/0/track/key', '/defaults/rotate/renewFrom', '/defaults/cwd'].map(key),
     ['app:codex:node', 'app:codex:rpc:0:node', 'app:codex:rpc:2:json', 'app:codex:rotate:maxAge', 'app:add', 'rule:add', 'rule:one:chat:app', 'rule:one:track:key', 'defaults:rotate:renewFrom', 'defaults:cwd']);
   assert.equal(placeOf('', d), null);
+});
+
+test('how much of a session may come is written only when it was chosen', () => {
+  const d = toDraft(CONFIG), expected = structuredClone(CONFIG);
+  assert.deepEqual([app(d, 'claude').transfer, app(d, 'bare').transfer], ['history', 'full']);
+  app(d, 'claude').transfer = 'handoff'; expected.apps.claude.transfer = 'handoff';
+  app(d, 'bare').node = 'B'; expected.apps.bare.node = 'B';
+  assert.deepEqual(fromDraft(d), {config: expected, problems: []});
+  assert.equal(placeOf('/apps/claude/transfer', d).key, 'app:claude:transfer');
 });

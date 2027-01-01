@@ -6,6 +6,7 @@ import { measure } from '../rotation.mjs';
 import { clean, cleanText } from './text.mjs';
 
 const PAGE = 20, FIRST = 30, MOST = 400, LONGEST = 4000;
+const MOVED = {full: 'whole', history: 'with its history', handoff: 'with a summary'};
 const cut = (text, n) => text.length > n ? `${text.slice(0, n)}…` : text;
 const ago = ms => { const m = Math.floor(ms / 60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`; };
 const count = n => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
@@ -21,9 +22,10 @@ function linesOf(item, nameOf) {
   if (item.role !== 'user') return [{text, fg: item.final ? theme.text : theme.dim}];
   let sent;
   try { sent = JSON.parse(item.text); } catch { /* written by a person */ }
-  const events = sent?.events ?? [], fits = typeof sent === 'object' && sent !== null && ('events' in sent || 'handoff' in sent) && Array.isArray(events) && events.every(e => typeof e?.event === 'string');
+  const events = sent?.events ?? [], fits = typeof sent === 'object' && sent !== null && ('events' in sent || 'handoff' in sent || sent.moved in MOVED) && Array.isArray(events) && events.every(e => typeof e?.event === 'string');
   if (!fits) return [{text: `▸ ${text || '(an attachment)'}`, fg: theme.accent}];
   return [
+    ...(sent.moved in MOVED ? [{text: `◇ The session moved here ${MOVED[sent.moved]}`, fg: theme.accent}] : []),
     ...(typeof sent.handoff === 'string' ? [{text: '◇ The summary of the earlier session', fg: theme.accent}, {text: cut(cleanText(sent.handoff).trim(), LONGEST), fg: theme.dim}] : sent.handoff === null ? [{text: '◇ The earlier history is lost', fg: theme.warn}] : []),
     ...(sent.notice ? [{text: `◇ Notice: ${clean(Object.entries(sent.notice).map(([k, v]) => `${k} ${v}`).join(', '))}`, fg: theme.warn}] : []),
     ...events.flatMap(e => [{text: `◇ ${clean(e.event)} from ${nameOf(e.from) || clean(e.from)}`, fg: theme.accent}, {text: `  ${cut(clean(JSON.stringify(e.data) ?? ''), 300)}`, fg: theme.dim}]),
@@ -150,9 +152,35 @@ export function sessionPages(app) {
     shell().refresh();
   }
   /** Commands that wait for a summary take a minute: the page stays usable. */
-  const command = async (text, method, input, done) => { const mine = chat; if (await app.act(text, () => api.own(method, {key: mine.key, ...input}))) shell().note(done); if (chat === mine) await readChat().catch(() => {}); };
+  const command = async (text, method, input, done) => { const mine = chat, result = await app.act(text, () => api.own(method, {key: mine.key, ...input})); if (result) shell().note(typeof done === 'function' ? done(result) : done); if (chat === mine) await readChat().catch(() => {}); };
+
+  /** Another agent, or another model of the same one. */
+  function movePage(ui, page) {
+    const mine = chat, {moving, state} = mine, same = moving.app === state?.app, options = (moving.models[moving.app] ?? []).map(m => ({name: clean(m.name ?? m.id), value: m.id, description: clean(m.description ?? '')}));
+    const back = () => { mine.moving = null; shell().refresh('chat:move'); };
+    ui.text(page, clean(mine.key), {fg: theme.text, wrapMode: 'word', marginBottom: 1});
+    ui.dropdown(page, {key: 'move:app', label: 'Agent', value: moving.app, options: apps().map(name => ({name: name === state?.app ? `${name} · now` : name, value: name})), onChange: v => { Object.assign(moving, {app: v, model: ''}); readModels(mine); shell().refresh('move:app'); }});
+    const model = {key: 'move:model', label: 'Model', value: moving.model}, usual = same ? 'As it is' : 'The usual one';
+    if (options.length) ui.dropdown(page, {...model, options: [{name: usual, value: ''}, ...options], onChange: v => { moving.model = v; shell().refresh('move:model'); }}); else ui.input(page, {...model, placeholder: usual, onInput: v => { moving.model = v.trim(); }});
+    ui.text(page, same ? 'Only the model changes: the session stays.' : 'As much of the session goes over as both agents allow: everything, or its messages and actions, or a summary. The new agent and its provider get what the present one has read. Subscriptions that the new agent may not have are deleted.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+    const row = ui.row(page, {columnGap: 1});
+    ui.button(row, {key: 'move:go', label: same ? 'Change' : 'Move', kind: 'primary', onPress: async () => {
+      const {app: to, model: wanted} = moving;
+      if (same && !wanted) { shell().note('Choose another model or another agent.', 'warn'); return; }
+      back();
+      await command(same ? 'Changing the model…' : 'Moving…', 'router.sessions.switch', {app: to, ...(wanted ? {model: wanted} : {})}, ({transfer}) => same ? 'The model is changed.' : `Moved to ${to}${transfer ? ` ${MOVED[transfer]}` : ''}.`);
+    }});
+    ui.button(row, {key: 'move:back', label: 'Cancel', onPress: back});
+  }
+  function readModels(mine) {
+    const {moving} = mine, {app: name} = moving, node = app.stored.config.apps[name]?.node;
+    if (!node || moving.models[name]) return;
+    moving.models[name] = [];
+    void api.call(node, 'agent.models').then(({models}) => { moving.models[name] = models; if (chat === mine && mine.moving === moving) redraw(); }, () => {});
+  }
 
   function chatPage(ui, page) {
+    if (chat.moving) { movePage(ui, page); return; }
     const {key, state, items, before, error} = chat, busy = state?.turn ? ' The running turn is interrupted.' : '';
     ui.text(page, clean(key), {fg: theme.text, wrapMode: 'word', marginBottom: 1});
     if (!state) ui.text(page, 'Reading…', {fg: theme.dim});
@@ -185,10 +213,11 @@ export function sessionPages(app) {
     if (state?.turn) button('interrupt', 'Interrupt', () => command('Interrupting…', 'router.sessions.interrupt', {}, 'Interrupted. The events of the turn are not sent again.'));
     button('renew', 'Renew', async () => { if (await shell().ask('Go on in a new session that starts from a summary? A running turn ends first. This takes a turn of the agent.', [{label: 'Cancel', value: false}, {label: 'Renew', value: true}]) === true) await command('Writing the summary…', 'router.sessions.clear', {handoff: true}, 'The session is renewed.'); });
     button('clear', 'Clear', async () => { if (await app.confirm(`Start anew? The history and the subscriptions of the agent are deleted; waiting events stay.${busy}`, 'Clear')) await command('Clearing…', 'router.sessions.clear', {}, 'Cleared: the next event starts a new session.'); });
-    const others = apps().filter(name => name !== state?.app);
-    if (others.length) button('move', 'Move…', async () => {
-      const to = await shell().ask('Go on with another agent? It starts from a summary, and loses the subscriptions that its entry does not allow.', [{label: 'Cancel', value: null}, ...others.map(name => ({label: name, value: name}))]);
-      if (to) await command('Moving…', 'router.sessions.switch', {app: to}, `Moved to ${to}.`);
+    if (state && apps().length) button('move', 'Agent and model…', () => {
+      const mine = chat;
+      mine.moving = {app: apps().find(name => name !== state.app) ?? state.app, model: '', models: {}};
+      readModels(mine);
+      shell().refresh('move:app');
     });
     button('delete', 'Delete', async () => {
       const mine = chat;

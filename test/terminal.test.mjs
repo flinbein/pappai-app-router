@@ -85,7 +85,7 @@ test('what the router adds to a message is shown as text', async t => {
   const w = await world(t, {before: async r => {
     await r.message(5);
     const from = (id, message) => say(id, JSON.stringify(message), {role: 'user'});
-    r.agent.sessions.get('S1').items = [from('1', {handoff: 'Goal: tea\nLeft: milk'}), from('2', {handoff: null, notice: {size: '52MB', limit: '100MB'}, events: [{from: 'BOT', event: 'msg.new', data: {}}]}), from('3', {events: [null]})];
+    r.agent.sessions.get('S1').items = [from('1', {handoff: 'Goal: tea\nLeft: milk'}), from('2', {handoff: null, notice: {size: '52MB', limit: '100MB'}, events: [{from: 'BOT', event: 'msg.new', data: {}}]}), from('3', {events: [null]}), from('4', {moved: 'full'}), from('5', {moved: 'history'})];
   }});
   await w.until(/tg:5/);
   await w.click('tg:5');
@@ -93,6 +93,7 @@ test('what the router adds to a message is shown as text', async t => {
   assert.match(f, /The summary of the earlier session[^]*Goal: tea *\n[^]*Left: milk/);
   assert.match(f, /The earlier history is lost[^]*Notice: size 52MB, limit 100MB[^]*msg\.new from Telegram/);
   assert.match(f, /▸ \{"events":\[null\]\}/);
+  assert.match(f, /The session moved here whole[^]*The session moved here with its history/);
 });
 
 test('a long history opens at its end and is read on in pages', async t => {
@@ -108,7 +109,7 @@ test('a long history opens at its end and is read on in pages', async t => {
   assert.match(await w.frame(), /answer 44\./);
 });
 
-test('clear, delete and move ask first', async t => {
+test('clear and delete ask first, and a key without a session moves', async t => {
   const w = await world(t, {before: r => r.message(5)});
   await w.until(/tg:5/);
   await w.click('tg:5');
@@ -120,11 +121,60 @@ test('clear, delete and move ask first', async t => {
   await w.press('chat:clear'); await w.key('right'); await w.key('enter');
   await w.until(/no session/);
   assert.equal(w.r.store.key('tg:5').session, null);
-  await w.press('chat:move'); await w.key('right'); await w.key('enter');
+  await w.press('chat:move');
+  await w.press('move:go');
   await w.until(/claude · no session/);
   await w.press('chat:delete'); await w.key('right'); await w.key('enter');
   await w.until(/No sessions yet/);
   assert.equal(w.r.store.key('tg:5'), null);
+});
+
+test('a session moves to another agent and model, and the form tells how', async t => {
+  const w = await world(t, {before: async r => { await r.message(5); r.agent.end('S1'); await flush(); r.transfer.status.OTHER = {gives: [], takes: ['history']}; r.transfer.offer = {tokens: 10, formats: [{format: 'history', bytes: 4}]}; }});
+  await w.until(/tg:5/);
+  await w.click('tg:5');
+  await w.until(/codex · idle/);
+  await w.press('chat:move');
+  await w.until(/The usual one/);
+  assert.match(await w.frame(), /claude/);
+  assert.match(await w.frame(), /The new agent and its\s+provider get/);
+  // The first is the usual one.
+  await w.press('move:model'); await w.key('down'); await w.key('down'); await w.key('enter');
+  await w.until(/Small/);
+  await w.press('move:go');
+  await w.until(/renewing/);
+  w.r.agent.end(w.r.store.key('tg:5').next);
+  await w.until(/Moved to claude with its history/);
+  assert.deepEqual(w.log.find(([m]) => m === 'router.sessions.switch')[1], {key: 'tg:5', app: 'claude', model: 'small'});
+});
+
+test('the same agent goes on with another model', async t => {
+  const w = await world(t, {before: async r => { await r.message(5); r.agent.end('S1'); await flush(); }});
+  await w.until(/tg:5/);
+  await w.click('tg:5');
+  await w.until(/codex · idle/);
+  await w.press('chat:move');
+  await w.press('move:app'); await w.key('up'); await w.key('enter');
+  await w.until(/Only the model changes/);
+  await w.press('move:go');
+  assert.match(await w.until(/Choose/), /Choose another model or another agent/);
+  await w.press('move:model'); await w.key('down'); await w.key('down'); await w.key('enter');
+  await w.press('move:go');
+  await w.until(/The model is changed/);
+  assert.deepEqual([w.r.store.key('tg:5').session, w.r.agent.sessions.get('S1').settings.model], ['S1', 'small']);
+  await w.press('chat:move'); await w.press('move:back');
+  await w.until(/codex · idle/);
+});
+
+test('an agent says how much of a session may come to it', async t => {
+  const w = await world(t);
+  await w.go('agents');
+  await w.press('app:claude');
+  await w.focus('app:claude:transfer');
+  await w.until(/Everything that is possible/);
+  await w.press('app:claude:transfer'); await w.key('down'); await w.key('enter');
+  await w.save();
+  assert.equal(w.config().apps.claude.transfer, 'history');
 });
 
 test('a new chat starts with a key, an agent and a message', async t => {

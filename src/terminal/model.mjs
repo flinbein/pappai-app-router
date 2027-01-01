@@ -185,7 +185,7 @@ const track = {
 // ---- Entries
 
 export const toApp = (name, raw, uid = `app:${name}`) => ({uid, stored: name, raw, name: name ?? '', node: raw.node ?? '', rpc: (raw.lease?.rpc ?? []).map(r => hold(access, r)),
-  files: hold(files, raw.lease?.files), exec: exec.read(raw.lease?.exec), rotate: hold(rotate, raw.rotate)});
+  files: hold(files, raw.lease?.files), exec: exec.read(raw.lease?.exec), rotate: hold(rotate, raw.rotate), transfer: raw.transfer ?? 'full'});
 export const toRule = (raw, uid = `rule:${raw.id}`) => ({uid, raw, id: raw.id ?? '', node: hold(nodes, raw.node), events: hold(names, raw.events), key: raw.key ?? '', reason: raw.reason ?? '',
   track: hold(track, raw.track), batch: raw.batch?.key ?? '', chat: hold(chat, raw.chat)});
 export const newAccess = () => ({raw: null, f: access.read({node: ''})});
@@ -198,8 +198,8 @@ function fromApp(a, wrong) {
   if (a.exec && opened === undefined) wrong('exec', 'Programs need at least one folder');
   const {rpc: _, files: __, exec: ___, ...rest} = was;
   const lease = {...rest, ...(rpc.length || was.rpc ? {rpc} : {}), ...(opened !== undefined ? {files: opened} : {}), ...(a.exec ? {exec: a.exec === exec.read(was.exec) ? was.exec : exec.write(a.exec)} : {})};
-  const {node: _n, lease: _l, rotate: _r, ...more} = a.raw;
-  return {node: a.node.trim(), ...(Object.keys(lease).length || a.raw.lease ? {lease} : {}), ...(limits !== undefined ? {rotate: limits} : {}), ...more};
+  const {node: _n, lease: _l, rotate: _r, transfer, ...more} = a.raw;
+  return {node: a.node.trim(), ...(Object.keys(lease).length || a.raw.lease ? {lease} : {}), ...(limits !== undefined ? {rotate: limits} : {}), ...(transfer !== undefined || a.transfer !== 'full' ? {transfer: a.transfer} : {}), ...more};
 }
 function fromRule(r, wrong) {
   if (r.raw.id !== undefined && same(r, toRule(r.raw, r.uid))) return r.raw;
@@ -279,7 +279,7 @@ export function placeOf(path, draft) {
     const a = draft.apps.find(x => x.name.trim() === name);
     if (!a) return {page: 'agents', key: 'app:add'};
     const [field, sub, i] = rest;
-    const key = field === 'rotate' ? `rotate:${sub ?? 'maxTokens'}` : field !== 'lease' ? 'node' : sub === 'rpc' && a.rpc[i] ? `rpc:${i}:${a.rpc[i].f.json === null ? 'node' : 'json'}` : sub === 'exec' ? 'exec' : 'node';
+    const key = field === 'rotate' ? `rotate:${sub ?? 'maxTokens'}` : field === 'transfer' ? 'transfer' : field !== 'lease' ? 'node' : sub === 'rpc' && a.rpc[i] ? `rpc:${i}:${a.rpc[i].f.json === null ? 'node' : 'json'}` : sub === 'exec' ? 'exec' : 'node';
     return {page: 'agents', item: a.uid, key: `${a.uid}:${key}`};
   }
   if (top === 'rules') {

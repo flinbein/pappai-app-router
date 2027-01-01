@@ -17,6 +17,8 @@ const ROTATE = [['maxTokens', 'Tokens in the context', '200000'], ['maxSize', 'S
 const SEE = '{"node": true, "discover": true}';
 const pretty = value => JSON.stringify(value, null, 2);
 
+const TRANSFER = [{name: 'Everything that is possible', value: 'full'}, {name: 'The history at most', value: 'history', description: 'Messages and actions, without the thoughts of the model'}, {name: 'Only a summary', value: 'handoff'}];
+
 export function configPages(app) {
   const {api} = app, shell = () => app.shell, known = new Map(), models = new Map();
   const keys = new Map();
@@ -177,6 +179,8 @@ export function configPages(app) {
     ui.button(use, {key: `${id}:rpc:add`, label: '+ Add an APP', onPress: () => { a.rpc.push(newAccess()); refresh(`${id}:rpc:${a.rpc.length - 1}:node`); }});
 
     files(ui, page, a);
+    const moves = ui.section(page, 'Sessions that move to it', 'A session of another agent goes on here, with what that agent has read. This may be another provider.');
+    ui.dropdown(moves, {key: `${id}:transfer`, label: 'What comes along', value: a.transfer, options: TRANSFER, onChange: v => { a.transfer = v; }});
     const limits = ui.section(page, 'Renewal of its sessions', 'What is empty is taken from Settings.');
     rotation(ui, limits, a.rotate, id, app.draft.rotate.f);
   }

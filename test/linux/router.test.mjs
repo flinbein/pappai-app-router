@@ -229,11 +229,12 @@ test('an agent hears of a limit, looks at its session and renews it', async t =>
   await w.say('1', 'one');
   const {session} = await w.idle('1');
   await w.say('1', `run (pappai call ${w.router} router.agent.me '{}'; pappai call ${w.router} router.agent.renew '{}') > ${w.dir}/out.txt 2>&1; true`);
-  await until('a new session', async () => { const s = await w.state('1'); return s.session !== session && !s.turn; });
+  await until('a new session', async () => { const s = await w.state('1'); return s.session !== session && !s.turn; })
+    .catch(async e => { console.log('#', JSON.stringify([await w.state('1'), w.inputs.map(m => m.notice ?? m.handoff ?? null)]), readFileSync(`${w.dir}/out.txt`, 'utf8')); throw e; });
   const out = readFileSync(`${w.dir}/out.txt`, 'utf8');
   assert.match(out, /"tokens":\s*15[\s\S]*"renew":\s*"available"[\s\S]*after this turn/, out);
   assert.deepEqual(w.inputs.map(m => m.notice ?? m.handoff ?? null), [null, {tokens: 15, limit: 20}, 'the summary']);
-  await w.say('1', 'two'); await w.idle('1');
+  await w.say('1', 'two'); await until('the message', () => w.seen().includes('two')); await w.idle('1');
   assert.deepEqual([w.seen().at(-1), (await w.agent(w.first, 'list')).sessions.length], ['two', 1]);
 });
 

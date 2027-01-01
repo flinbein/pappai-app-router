@@ -72,7 +72,7 @@ export function manifest(root, node) {
       'router.config.set': method('Replace the configuration; answers with warnings about missing permissions.', {
         config: object({apps: {type: 'object'}, defaults: {type: 'object'}, rules: {type: 'array', items: {type: 'object'}}}), baseVersion: {type: 'integer', minimum: 0},
         strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config']),
-      'router.sessions': {type: 'document', description: 'The keys and their sessions: read, clear, move or delete them.', doc: 'A key is made by a rule or by `router.chat.send`. Each has one session of an agent APP; `clear` and `switch` give it a new one. `router.terminal` shows them all.'},
+      'router.sessions': {type: 'document', description: 'The keys and their sessions: read, clear, move or delete them.', doc: 'A key is made by a rule or by `router.chat.send`. Each has one session of an agent APP; `clear` and `switch` give it a new one. A session that moves takes along what its agent has read, also to another provider; `transfer` of an entry in `apps` limits that: `full` (default), `history` or `handoff`, which is only a summary. `router.terminal` shows them all.'},
       'router.sessions.list': method('List the keys with their sessions, the last used first.', {cursor: string, limit: {...integer, minimum: 1, maximum: 100}}, [], read),
       'router.sessions.get': method('Read the state of a key.', {key}, ['key'], read),
       'router.sessions.history': method('Read the messages and actions in the present session of a key, by pages from the end.', {key,
@@ -82,7 +82,8 @@ export function manifest(root, node) {
       'router.sessions.subscriptions.list': method('List the subscriptions that agents made, of all keys or of one.', {key, cursor: string, limit: {...integer, minimum: 1, maximum: 100}}, [], read),
       'router.sessions.subscriptions.delete': method('Delete a subscription that an agent made.', {key, id: string}, ['key', 'id']),
       'router.sessions.clear': method('Start a key anew. With `handoff` the new session gets a summary and the subscriptions stay.', {key, handoff: boolean}, ['key'], long),
-      'router.sessions.switch': method('Move a key to another agent APP: the new session starts from a summary.', {key, app: describe(string, 'The name of an entry in `apps`.')}, ['key', 'app'], long),
+      'router.sessions.switch': method('Move a key to another agent with its session: whole, or else with its history, or else with a summary. Answers which: `transfer` is `full`, `history` or `handoff`.', {key,
+        app: describe(string, 'The name of an entry in `apps`, not a node. With the present one only the model changes.'), model: describe({type: 'string', minLength: 1}, 'For this key from now on. Without it the new agent takes its usual one.')}, ['key', 'app'], long),
       'router.sessions.delete': method('Delete a key with its session, queue and subscriptions.', {key}, ['key'], long),
       'router.chat.send': method('Write to the agent of a key as a person: the text goes as it is. A new key gets a session.', {key, text: {type: 'string', minLength: 1}, chat}, ['key', 'text']),
       'router.sessions.changed': {type: 'event', description: 'A key got a session (`bound`), another one (`rebound`) or lost it (`unbound`).',

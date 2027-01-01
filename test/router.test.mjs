@@ -240,3 +240,32 @@ test('a key tells the age of its session and that its history is lost', async t 
   w.event('agent.sessions.changed', 'PROFILE', {session: 'S1', change: 'deleted'}, ['app:codex']);
   assert.equal((await w.call('router.sessions.get', {key: 'tg:5'})).lost, true);
 });
+
+test('switch leads the package from one APP to the other and tells how the session went', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  const old = w.store.key('tg:5').session;
+  w.agent.end(old); await flush();
+  w.transfer.status.OTHER = {gives: [], takes: ['claude/anthropic', 'history']};
+  w.transfer.offer = {tokens: 10, formats: [{format: 'codex/openai', bytes: 5}, {format: 'history', bytes: 4}]};
+  const done = w.call('router.sessions.switch', {key: 'tg:5', app: 'claude', model: 'opus'});
+  for (let i = 0; i < 20 && !w.store.key('tg:5').next; i++) await flush();
+  const made = w.store.key('tg:5').next;
+  w.agent.end(made);
+  assert.deepEqual(await done, {transfer: 'history'});
+  const [read, take] = w.transfer.streams;
+  assert.deepEqual(read, {lease: null, node: 'PROFILE', method: 'agent.session.export', input: {session: old, format: 'history'}});
+  assert.deepEqual([take.lease, take.node, take.method, take.input.title, take.input.settings.model, w.transfer.got], [null, 'OTHER', 'agent.session.import', 'tg:5', 'opus', 'PACKAGE']);
+  assert.deepEqual([w.store.key('tg:5').app, w.store.key('tg:5').session], ['claude', made]);
+  assert.deepEqual(await w.call('router.sessions.switch', {key: 'tg:5', app: 'claude'}), {});
+});
+
+test('an APP without transfer gets a summary, and clear tells nothing of it', async t => {
+  const w = await setup(t);
+  await w.message(5);
+  w.agent.end(w.store.key('tg:5').session); await flush();
+  w.transfer.offer = {formats: [{format: 'history', bytes: 4}]};
+  const finish = async done => { for (let i = 0; i < 20 && !w.store.key('tg:5').next; i++) await flush(); w.agent.end(w.store.key('tg:5').next); return done; };
+  assert.deepEqual(await finish(w.call('router.sessions.switch', {key: 'tg:5', app: 'claude'})), {transfer: 'handoff'});
+  assert.deepEqual(await finish(w.call('router.sessions.clear', {key: 'tg:5', handoff: true})), {});
+});

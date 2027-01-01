@@ -1,5 +1,6 @@
 // The router: its methods, and the way of an event to the worker of its key.
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { callStreams as startCall, carry, HISTORY } from '@flinbein/pappai-agent-kit/transfer';
 import { checkChat, checkTrack, rotateOf, validateRouterConfig } from './config.mjs';
 import { Intake, subscriptionList } from './intake.mjs';
 import { AppLeases, permission } from './leases.mjs';
@@ -17,9 +18,9 @@ const nodesOf = node => (Array.isArray(node) ? node : [node]).filter(n => typeof
 const asInput = run => { try { return run(); } catch (e) { throw e.code === 'invalid_config' ? new MethodError('invalid_input', e.message, e.data) : e; } };
 
 /**
- * @param {{runtime: object, self: string, config: import('@flinbein/pappai-agent-kit/config').ConfigStore, store: import('./store.mjs').Store, log?: (message: string) => void}} options
+ * @param {{runtime: object, self: string, config: import('@flinbein/pappai-agent-kit/config').ConfigStore, store: import('./store.mjs').Store, callStreams?: typeof startCall, log?: (message: string) => void}} options
  */
-export function createRouter({runtime, self, config, store, log = m => console.error(m)}) {
+export function createRouter({runtime, self, config, store, callStreams = startCall, log = m => console.error(m)}) {
   const leases = new AppLeases({runtime, store, self}), workers = new Map();
   const settings = () => config.get().config;
   let stopped = false, leaseWarnings = [], deaf = [];
@@ -46,6 +47,15 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       return runtime.call(node, method, input);
     },
     lease: app => leases.id(app),
+    /** What of a session one entry can give and another one takes. */
+    async offer(from, session, to) {
+      const [{tokens = 0, formats}, {transfer}] = await Promise.all([agent.call(from, 'agent.session.export', {session}), agent.call(to, 'agent.status', {})]);
+      return {tokens, formats: formats.filter(f => transfer?.takes.includes(f.format)).map(({format, bytes}) => ({level: format === HISTORY ? 'history' : 'full', format, bytes}))};
+    },
+    /** The package only passes through: nothing of it is kept here. */
+    move: ({from, session, format, to, input, signal}) => carry({signal,
+      read: (stdout, signal) => callStreams(null, nodeOf(from), 'agent.session.export', {session, format}, {stdout, signal}),
+      take: (stdin, signal) => callStreams(null, nodeOf(to), 'agent.session.import', input, {stdin, signal})}),
     renew: async () => { leaseWarnings = await leases.apply(settings().apps); },
     /** Whether a subscription may bring anything through the lease of an entry. */
     async allowed(app, {node, events}) {
@@ -80,8 +90,7 @@ export function createRouter({runtime, self, config, store, log = m => console.e
   const subscribe = async (c = settings(), extra = []) => { await runtime.subscribe([...subscriptionList(c, store), ...extra]); deaf = []; };
   const command = async (key, run) => {
     row(key);
-    try { await run(worker(key)); } finally { await exclusive(() => subscribe()); }
-    return {};
+    try { return await run(worker(key)) ?? {}; } finally { await exclusive(() => subscribe()); }
   };
 
   // ---- What the configuration lacks
@@ -196,10 +205,10 @@ export function createRouter({runtime, self, config, store, log = m => console.e
       return {subscriptions: rows.map(s => ({key: s.key, app: s.app, ...publicSubscription(s)})), ...(cursor ? {cursor} : {})};
     },
     'router.sessions.subscriptions.delete': input => exclusive(() => dropSubscription(input.key, input.id, 'No such subscription of this key')),
-    'router.sessions.clear': ({key, handoff}) => command(key, w => w.clear({handoff})),
-    'router.sessions.switch': ({key, app}) => {
+    'router.sessions.clear': ({key, handoff}) => command(key, async w => { await w.clear({handoff}); }),
+    'router.sessions.switch': ({key, app, model}) => {
       if (!Object.hasOwn(settings().apps, app)) throw new MethodError('app_not_found', 'No such entry in `apps`');
-      return command(key, w => w.switchTo(app));
+      return command(key, w => w.switchTo(app, {model}));
     },
     'router.sessions.delete': ({key}) => command(key, async w => { await w.remove(); w.close(); if (workers.get(key) === w) workers.delete(key); }),
     'router.chat.send': ({key, text, chat}) => {

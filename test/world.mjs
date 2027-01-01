@@ -14,12 +14,23 @@ export const CONFIG = {apps: {codex: {node: 'PROFILE', lease: {rpc: [{node: 'BOT
 export async function setup(t, config = CONFIG, before = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'router-')), store = new Store(join(dir, 'r.sqlite')), agent = fakeAgent();
   const published = [], subscribed = [], denied = new Set(), leases = new Map(), state = {refuse: null};
+  /** What the APPs say about moves, and the calls with streams. */
+  const transfer = {status: {}, offer: null, streams: []};
+  const callStreams = async (lease, node, method, input, {stdin, stdout}) => {
+    transfer.streams.push({lease, node, method, input});
+    if (stdout) { stdout.end('PACKAGE'); return {}; }
+    let text = '';
+    for await (const part of stdin) text += part;
+    transfer.got = text;
+    return agent.call(apps[node], 'agent.session.create', input);
+  };
   const apps = {PROFILE: 'codex', OTHER: 'claude'};
   const runtime = {
     async call(node, method, input = {}) {
       if (method === '$.new.lease') { const id = `L${leases.size + 1}`; leases.set(id, {suspended: false}); return {id}; }
       if (method === '$.lease.get') { if (!leases.has(node)) throw error('pappai.not_found'); return leases.get(node); }
-      if (method === 'agent.status') return {account: {state: 'ok', email: 'x@example.com'}};
+      if (method === 'agent.status') return {account: {state: 'ok', email: 'x@example.com'}, ...(transfer.status[node] ? {transfer: transfer.status[node]} : {})};
+      if (method === 'agent.session.export') { if (!transfer.offer) throw error('pappai.not_found'); return transfer.offer; }
       if (method.startsWith('$.')) return {};
       return agent.call(apps[node], method, input);
     },
@@ -29,7 +40,7 @@ export async function setup(t, config = CONFIG, before = () => {}) {
   };
   const configs = new ConfigStore(join(dir, 'config.json'), {validate: validateRouterConfig});
   if (config) await configs.set({config});
-  const logs = [], router = createRouter({runtime, self: 'ROUTER', config: configs, store, log: m => logs.push(m)});
+  const logs = [], router = createRouter({runtime, self: 'ROUTER', config: configs, store, callStreams, log: m => logs.push(m)});
   const event = (name, from, data, ids) => router.onEvent({name, from, data, subscriptionIds: ids});
   agent.onEvent = d => { for (const app of ['codex', 'claude']) event('agent.session.turn', 'PROFILE', d, [`app:${app}`]); };
   t.after(() => { router.stop(); store.close(); rmSync(dir, {recursive: true, force: true}); });
@@ -39,5 +50,5 @@ export async function setup(t, config = CONFIG, before = () => {}) {
   const call = (method, input = {}, ctx = {}) => Promise.resolve().then(() => router.methods[method](input, {call: {from: 'OWNER', ...ctx}}));
   const message = async chat => { event('msg.new', 'BOT', {chat}, ['rule:new']); await new Promise(r => setTimeout(r, 230)); await flush(); };
   const as = (session, lease = 'L1') => ({lease, tag: {session}});
-  return {router, store, agent, published, subscribed, denied, leases, state, configs, call, event, message, as, logs};
+  return {router, store, agent, transfer, published, subscribed, denied, leases, state, configs, call, event, message, as, logs};
 }
